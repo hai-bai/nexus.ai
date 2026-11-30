@@ -8815,7 +8815,14 @@ async function saveBrowserVaultNow(toast = false) {
     const snap = await api("/api/vault/export");
     await idbSetVault(snap);
     if (state.storageMode === "turso") {
-      api("/api/vault/turso-sync", { method: "POST", body: JSON.stringify({ direction: "push" }) }).catch(() => {});
+      try {
+        await api("/api/vault/turso-sync", { method: "POST", body: JSON.stringify({ direction: "push" }) });
+        if (el("vaultStatusText")) el("vaultStatusText").textContent = "Storage: Turso Cloud DB + Browser IndexedDB Vault active.";
+      } catch (err) {
+        if (el("vaultStatusText")) el("vaultStatusText").textContent = `Cloud sync stopped: ${err.message}`;
+        showToast(`Cloud sync stopped: ${err.message}`);
+        return;
+      }
     }
     if (toast) showToast("Saved workspace to Browser Vault (IndexedDB)");
   } catch (err) {

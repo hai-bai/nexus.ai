@@ -115,7 +115,16 @@ python3 -m unittest offline_chatbot/test_offline_chatbot.py -v
 
 Each deployment serves **one owner**. Run a separate deployment, password, and database for each person. In your hosting secret settings, set `NEXUS_OWNER_PASSWORD` to a randomly generated password of at least 32 characters and redeploy. Use HTTPS for every remote connection; the local server itself speaks HTTP. Without a configured password the server denies access. On Firebase Hosting, open `/api/settings` to sign in before opening the static UI if the browser does not prompt automatically.
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:fc750559022156ac28e7b02ccc4ef4943df24f5655c7af168a7909741e060d38 -->
+
 For Vercel, set the project root to `offline_chatbot`. If using Turso, give the owner a dedicated database and token; set `TURSO_DATABASE_URL` and `TURSO_AUTH_TOKEN` only after checking the old snapshot. Export and back up any existing workspaces before upgrading. Browser workspace headers and visitor databases are no longer used for login. The new owner vault does not automatically import old browser data. Use a private browser profile for sensitive chats.
+
+Turso sync now tracks an atomic snapshot version. A stale or unverified workspace stops syncing and reports a conflict; its local data remains available. The first sync adds a `version` column and a guard trigger to the existing snapshot table. Upgrade all sync clients: older clients cannot safely update guarded snapshots and may not report that failure correctly. Back up the local workspace and cloud snapshot before upgrading. If a populated local workspace has no verified cloud base, save its data separately and restore the cloud snapshot into a fresh workspace before manually reconciling the backup. Never delete a workspace to resolve a conflict without a verified backup.
+
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 The Python and JavaScript snippet runners are disabled. HTML and SVG previews are scriptless. Remote custom providers require HTTPS and cannot redirect; loopback providers are for local use. Provider keys entered through the UI last only until the process restarts. For a persistent hosted provider, set its key in deployment secret settings.
 

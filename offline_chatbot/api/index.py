@@ -14,7 +14,7 @@ from offline_chatbot.app import ChatAppContext, make_handler
 from offline_chatbot.backends import create_backend, detect_env_cloud_backend
 from offline_chatbot.engine import ChatEngine
 from offline_chatbot.storage import OfflineStore
-from offline_chatbot.turso_sync import is_turso_configured, turso_load_snapshot
+from offline_chatbot.turso_sync import is_turso_configured, prepare_turso_sync
 
 os.environ.setdefault("VERCEL", "1")
 
@@ -34,16 +34,11 @@ def _build_serverless_context(workspace_id: str = "default") -> ChatAppContext:
     strict_offline = os.environ.get("NEXUS_STRICT_OFFLINE", "").lower() in ("1", "true")
 
     store = OfflineStore(db_path)
-    if (
-        workspace_id == (os.environ.get("NEXUS_WORKSPACE_ID") or "default")
-        and is_turso_configured()
-        and store.get_stats().get("conversations", 0) == 0
-    ):
+    if workspace_id == (os.environ.get("NEXUS_WORKSPACE_ID") or "default") and is_turso_configured():
         try:
-            snap = turso_load_snapshot(workspace_id)
-            if snap:
-                store.restore_vault(snap)
+            prepare_turso_sync(store, workspace_id)
         except Exception:
+            # No verified base is recorded on failure; a later push fails closed.
             pass
 
     cloud_env = detect_env_cloud_backend() if not base_url else None

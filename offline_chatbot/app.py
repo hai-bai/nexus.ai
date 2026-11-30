@@ -41,7 +41,9 @@ from offline_chatbot.engine import ChatEngine
 from offline_chatbot.knowledge import KnowledgeFolder
 from offline_chatbot.sandbox import run_python_sandbox
 from offline_chatbot.storage import OfflineStore, extract_document_text
-from offline_chatbot.turso_sync import is_turso_configured, turso_load_snapshot, turso_save_snapshot
+from offline_chatbot.turso_sync import (
+    TursoSyncConflict, is_turso_configured, prepare_turso_sync, turso_save_snapshot,
+)
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 _CSP_HEADER = (
@@ -74,6 +76,7 @@ class ChatAppContext:
         self.engine = engine
         self.strict_offline = strict_offline
         self.knowledge_folder = knowledge_folder
+        self.turso_lock = threading.RLock()
         is_vercel = bool(os.environ.get("VERCEL"))
         self.allow_server_sandbox = False
         self.allow_private_providers = (not is_vercel) if allow_private_providers is None else allow_private_providers
@@ -551,14 +554,28 @@ def make_handler(ctx: ChatAppContext | Callable[[BaseHTTPRequestHandler], ChatAp
                     return
                 ws_id = os.environ.get("NEXUS_WORKSPACE_ID", "default")
                 mode = str(data.get("direction") or "push").lower()
-                if mode == "pull":
-                    snap = turso_load_snapshot(ws_id)
-                    res = cur_ctx.store.restore_vault(snap) if snap else {"memories": 0, "projects": 0, "conversations": 0}
-                    self._send_json(HTTPStatus.OK, {"direction": "pull", "restored": res})
-                else:
-                    snap = cur_ctx.store.export_vault()
-                    turso_save_snapshot(ws_id, snap, snap["exported_at"])
-                    self._send_json(HTTPStatus.OK, {"direction": "push", "exported_at": snap["exported_at"]})
+                if mode not in {"pull", "push"}:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Choose pull or push."})
+                    return
+                try:
+                    with cur_ctx.turso_lock:
+                        restored = prepare_turso_sync(cur_ctx.store, ws_id)
+                        if mode == "pull":
+                            result = {"direction": "pull", "restored": restored}
+                        else:
+                            with cur_ctx.store._lock:
+                                known, base = cur_ctx.store.turso_sync_base(ws_id)
+                                if not known:
+                                    raise TursoSyncConflict("Cloud sync has no verified base.")
+                                snap = cur_ctx.store.export_vault()
+                            version = turso_save_snapshot(ws_id, snap, snap["exported_at"], expected_version=base)
+                            cur_ctx.store.set_turso_sync_base(ws_id, version)
+                            result = {"direction": "push", "exported_at": snap["exported_at"]}
+                    self._send_json(HTTPStatus.OK, result)
+                except TursoSyncConflict as exc:
+                    self._send_json(HTTPStatus.CONFLICT, {"error": str(exc)})
+                except Exception:
+                    self._send_json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "Cloud sync failed; remote status is unknown. Keep local data and check the cloud backup."})
                 return
 
             if path.startswith("/api/conversations/"):

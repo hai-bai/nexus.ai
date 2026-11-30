@@ -355,6 +355,11 @@ class OfflineStore:
                     updated_at TEXT NOT NULL
                 );
 
+                CREATE TABLE IF NOT EXISTS nexus_turso_sync_state (
+                    workspace_id TEXT PRIMARY KEY,
+                    version TEXT
+                );
+
                 CREATE TABLE IF NOT EXISTS benchmarks (
                     model_ref TEXT PRIMARY KEY,
                     model_name TEXT NOT NULL,
@@ -1074,9 +1079,32 @@ class OfflineStore:
         }
         return json.dumps(payload, indent=2) + "\n"
 
+    def turso_sync_base(self, workspace_id: str) -> tuple[bool, Optional[str]]:
+        """Return whether a remote base was established and its version, if any."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT version FROM nexus_turso_sync_state WHERE workspace_id = ?", (workspace_id,)
+            ).fetchone()
+        return (row is not None, row["version"] if row is not None else None)
+
+    def set_turso_sync_base(self, workspace_id: str, version: Optional[str]) -> None:
+        with self._lock, self._conn:
+            self._conn.execute(
+                "INSERT INTO nexus_turso_sync_state (workspace_id, version) VALUES (?, ?) "
+                "ON CONFLICT(workspace_id) DO UPDATE SET version = excluded.version",
+                (workspace_id, version),
+            )
+
+    def is_empty_for_turso_restore(self) -> bool:
+        """Never treat a partly populated local workspace as a clean restore target."""
+        with self._lock:
+            return not any(self._conn.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone()
+                           for table in ("conversations", "messages", "documents", "memories",
+                                         "projects", "settings", "providers"))
+
     def export_vault(self) -> dict[str, Any]:
         """Export portable workspace snapshot (settings, projects, memories, chats) for browser/cloud sync."""
-        convs = self.list_conversations(limit=250)
+        convs = self.list_conversations(limit=-1)
         full_chats: list[dict[str, Any]] = []
         for conv in convs:
             full_chats.append(
@@ -1103,7 +1131,7 @@ class OfflineStore:
             "exported_at": _utc_now(),
             "settings": self.get_settings(),
             "projects": self.list_projects(),
-            "memories": self.list_memories(limit=250),
+            "memories": self.list_memories(limit=-1),
             "conversations": full_chats,
         }
 
@@ -1116,7 +1144,7 @@ class OfflineStore:
         if isinstance(payload.get("settings"), dict):
             self.update_settings(payload["settings"])
 
-        existing_memories = {m["content"] for m in self.list_memories(limit=500)}
+        existing_memories = {m["content"] for m in self.list_memories(limit=-1)}
         for mem in reversed(payload.get("memories") or []):
             content = str((mem.get("content") if isinstance(mem, dict) else mem) or "").strip()
             if content and content not in existing_memories:
@@ -1150,7 +1178,7 @@ class OfflineStore:
 
         existing_keys = {
             (c["title"], c.get("created_at"))
-            for c in self.list_conversations(limit=500)
+            for c in self.list_conversations(limit=-1)
         }
         for entry in reversed(payload.get("conversations") or []):
             if not isinstance(entry, dict) or not isinstance(entry.get("conversation"), dict):
