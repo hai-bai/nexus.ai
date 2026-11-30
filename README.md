@@ -1,72 +1,38 @@
-# Stateful Multi-Turn Chat (Gemini Interactions API)
+<!-- coderabbit-ai-generated:v1 -->
 
-A Python CLI chat script built on the GA **Gemini Interactions API** (`google-genai >= 3.5.0`) and the **Gemini 4** model family.
+<!-- coderabbit-ai-generated-section:v1:8dd0fc9424d27d45768607583fd0465faefc189db892d0aaaa70ebc3220329cc -->
 
-## Features
+# Nexus AI
 
-- **Server-side multi-turn state**: Chains turns with `previous_interaction_id` (`store=True`), so the API manages conversation history and thought signatures server-side.
-- **Latest Gemini models**: Defaults to `gemini-4-hydrogen` and supports switching live between `gemini-4-hydrogen`, `gemini-4-neon`, `gemini-4-carbon`, `gemini-4-argon`, and `gemini-3.5-flash-lite`.
-- **Interaction-scoped config re-applied each turn**: Automatically re-sends `system_instruction`, `generation_config` (`thinking_level`, `thinking_summaries`, `max_output_tokens`), and `tools` (`google_search`) on every turn, per Interactions API semantics.
-- **Streaming SSE output**: Streams `step.delta` text (and optional `thought_summary`) tokens in real time, capturing the `interaction.id` from `interaction.created` / `interaction.completed`.
-- **Resumable sessions**: Persist `last_interaction_id` to a local JSON file (`--session`) or resume directly via `--resume <interaction_id>`.
+Nexus is a local-first AI chat application with a persistent Knowledge Folder. Run it on your computer with Ollama, keep chats and documents locally, and search your library for relevant excerpts while chatting.
 
-## Setup
+## Download
 
-```bash
-pip install -r requirements.txt
-export GEMINI_API_KEY="your-api-key"
-```
+Download the Linux x86_64 AppImage or Windows x64 EXE from [Nexus v0.2.0](https://github.com/hai-bai/nexus.ai/releases/tag/v0.2.0). The Windows executable is unsigned and was tested with Wine; native Windows and Windows PDF extraction have not yet been verified.
 
-## Usage
+## Get started
 
-Start an interactive streaming chat with `gemini-4-hydrogen`:
+1. Install [Ollama](https://ollama.com/) and download a model suitable for your computer. Install Poppler and add `pdftotext` to your PATH for PDF support. These are separate downloads.
+2. Run `Nexus-windows-x64.exe` on Windows. On Linux, make the AppImage executable and run it from a terminal:
 
-```bash
-python3 chat.py
-```
+   ```bash
+   chmod +x Nexus-x86_64.AppImage
+   ./Nexus-x86_64.AppImage
+   ```
 
-Use a specific model, system instruction, thinking level, and persistent session file:
+3. Keep the terminal window open. Nexus opens in your browser; sign in as `owner` with the session password shown in the terminal.
+4. Add documents to the Knowledge Folder shown in the terminal. In **Customize Nexus**, select **Refresh Folder**, then enable **Use Database** in a chat to search the indexed files.
 
-```bash
-python3 chat.py \
-  --model gemini-4-neon \
-  --system "You are a concise software architecture advisor." \
-  --thinking high \
-  --usage \
-  --session .chat_session.json
-```
+Chats, the index, and the default Knowledge Folder are stored in the current user's application data directory. Back up the folder separately to preserve the original documents. Once Ollama, a model, and any needed dependencies are installed, local chat and folder searches can work offline.
 
-Resume an existing server-side interaction by ID:
+The model's context window and your device's resources are finite. Browser uploads have a size cap; files copied directly to the Knowledge Folder bypass that cap. PDF extraction requires selectable text and is limited to 60 seconds and 16 MiB of extracted text. The folder index covers its top level.
 
-```bash
-python3 chat.py --resume <interaction_id>
-```
+## Documentation
 
-Enable Google Search grounding and thinking summaries:
+- [Local app and Knowledge Folder guide for v0.2.0](https://github.com/hai-bai/nexus.ai/blob/v0.2.0/offline_chatbot/README.md)
+- [Desktop build instructions for v0.2.0](https://github.com/hai-bai/nexus.ai/blob/v0.2.0/desktop/README.md)
 
-```bash
-python3 chat.py --search --show-thoughts
-```
+The desktop release is built from the v0.2.0 tag. This default branch does not yet contain the release's security fixes.
 
-## Interactive Commands
 
-| Command | Description |
-| --- | --- |
-| `/help` | Show available commands |
-| `/models` | List latest supported Gemini models |
-| `/model [name]` | Show or switch the active model |
-| `/thinking [level]` | Set thinking level (`minimal`, `low`, `medium`, `high`, `xhigh`, `default`) |
-| `/system [text\|clear]` | Show, update, or clear `system_instruction` |
-| `/search [on\|off]` | Toggle Google Search grounding |
-| `/usage [on\|off]` | Toggle token usage display |
-| `/id` | Print current `interaction.id` |
-| `/history` | Retrieve and list steps from the server for the current interaction |
-| `/reset` | Start a new conversation locally |
-| `/delete` | Delete the current stored interaction on the server and reset |
-| `/exit`, `/quit` | Exit |
-
-## Running Tests
-
-```bash
-python3 -m unittest test_chat.py -v
-```
+<!-- /coderabbit-ai-generated:v1 -->
