@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -201,11 +202,21 @@ class OfflineStore:
     def __init__(self, db_path: str | Path = "offline_chat.db") -> None:
         self.db_path = Path(db_path)
         if str(self.db_path) != ":memory:":
-            self.db_path.parent.mkdir(parents=True, exist_ok=True)
+            self.db_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            # SQLite uses the database permissions when creating journals and WALs.
+            fd = os.open(self.db_path, os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
+            try:
+                if hasattr(os, "fchmod"):
+                    os.fchmod(fd, 0o600)
+            finally:
+                os.close(fd)
         self._lock = threading.RLock()
         self._conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
+        self._provider_keys: dict[str, str] = {}
         self._init_schema()
+        with self._conn:
+            self._conn.execute("UPDATE providers SET api_key = '' WHERE api_key != ''")
 
     def close(self) -> None:
         with self._lock:
@@ -1252,7 +1263,7 @@ class OfflineStore:
                     name.strip() or provider_type,
                     provider_type.strip().lower(),
                     base_url.strip().rstrip("/"),
-                    api_key.strip(),
+                    "",
                     json.dumps(clean_models),
                     1 if enabled else 0,
                     now,
@@ -1260,6 +1271,7 @@ class OfflineStore:
                 ),
             )
             self._conn.commit()
+            self._provider_keys[provider_id] = api_key.strip()
         return self.get_provider(provider_id, include_secrets=False)  # type: ignore[return-value]
 
     def get_provider(
@@ -1273,14 +1285,14 @@ class OfflineStore:
                 "SELECT * FROM providers WHERE id = ?",
                 (provider_id,),
             ).fetchone()
-        return self._row_to_provider(row, include_secrets=include_secrets) if row else None
+            return self._row_to_provider(row, include_secrets=include_secrets) if row else None
 
     def list_providers(self, *, include_secrets: bool = False) -> list[dict[str, Any]]:
         with self._lock:
             rows = self._conn.execute(
                 "SELECT * FROM providers ORDER BY created_at ASC"
             ).fetchall()
-        return [self._row_to_provider(r, include_secrets=include_secrets) for r in rows]
+            return [self._row_to_provider(r, include_secrets=include_secrets) for r in rows]
 
     def update_provider(
         self,
@@ -1306,7 +1318,7 @@ class OfflineStore:
             params.append(base_url.strip().rstrip("/"))
         if api_key is not None and not api_key.startswith("••••"):
             updates.append("api_key = ?")
-            params.append(api_key.strip())
+            params.append("")
         if models is not None:
             clean_models = [m.strip() for m in models if m and m.strip()]
             updates.append("models_json = ?")
@@ -1327,19 +1339,24 @@ class OfflineStore:
                 params,
             )
             self._conn.commit()
+            if api_key is not None and not api_key.startswith("••••"):
+                self._provider_keys[provider_id] = api_key.strip()
+            elif base_url is not None:
+                self._provider_keys.pop(provider_id, None)
         return self.get_provider(provider_id, include_secrets=False)
 
     def delete_provider(self, provider_id: str) -> bool:
         with self._lock:
+            self._provider_keys.pop(provider_id, None)
             cur = self._conn.execute("DELETE FROM providers WHERE id = ?", (provider_id,))
             self._conn.commit()
             return cur.rowcount > 0
 
-    @staticmethod
-    def _row_to_provider(row: sqlite3.Row, *, include_secrets: bool) -> dict[str, Any]:
+    def _row_to_provider(self, row: sqlite3.Row, *, include_secrets: bool) -> dict[str, Any]:
         item = dict(row)
         item["models"] = json.loads(item.pop("models_json", "[]"))
-        raw_key = item.get("api_key") or ""
+        raw_key = self._provider_keys.get(item["id"], "")
+        item["api_key"] = raw_key
         item["has_api_key"] = bool(raw_key)
         if not include_secrets:
             item["api_key"] = f"••••{raw_key[-4:]}" if len(raw_key) >= 4 else ("••••" if raw_key else "")

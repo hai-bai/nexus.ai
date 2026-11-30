@@ -7,6 +7,10 @@ import argparse
 import base64
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from collections import deque
+import threading
+import time
+import hmac
 import json
 import os
 from pathlib import Path
@@ -68,15 +72,54 @@ class ChatAppContext:
         self.engine = engine
         self.strict_offline = strict_offline
         is_vercel = bool(os.environ.get("VERCEL"))
-        self.allow_server_sandbox = (not is_vercel) if allow_server_sandbox is None else allow_server_sandbox
+        self.allow_server_sandbox = False
         self.allow_private_providers = (not is_vercel) if allow_private_providers is None else allow_private_providers
 
 
 def make_handler(ctx: ChatAppContext | Callable[[BaseHTTPRequestHandler], ChatAppContext]) -> type[BaseHTTPRequestHandler]:
     """Create a request handler bound to `ctx` (or a per-request context resolver)."""
 
+    # Bound expensive authenticated writes per server instance.
+    writes: deque[float] = deque()
+    writes_lock = threading.Lock()
+
     class ChatRequestHandler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
+
+        def _authorized(self) -> bool:
+            password = os.environ.get("NEXUS_OWNER_PASSWORD", "")
+            if len(password) < 32:
+                self.close_connection = True
+                self._send_json(503, {"error": "Configure the owner password before using Nexus."})
+                return False
+            expected = b"Basic " + base64.b64encode(("owner:" + password).encode())
+            if not hmac.compare_digest(self.headers.get("Authorization", "").encode(), expected):
+                self.close_connection = True
+                self.send_response(401)
+                self.send_header("WWW-Authenticate", 'Basic realm="Nexus owner", charset="UTF-8"')
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return False
+            if self.command != "GET":
+                origin = self.headers.get("Origin")
+                host = self.headers.get("Host", "")
+                if (self.headers.get("Sec-Fetch-Site") in ("cross-site", "same-site")
+                    or (origin is not None and origin not in ("https://" + host, "http://" + host))
+                    or (self.command != "DELETE" and self.headers.get_content_type() != "application/json")):
+                    self.close_connection = True
+                    self._send_json(403, {"error": "A same-origin JSON request is required."})
+                    return False
+                with writes_lock:
+                    now = time.monotonic()
+                    while writes and writes[0] <= now - 60:
+                        writes.popleft()
+                    if len(writes) >= 120:
+                        self.close_connection = True
+                        self._send_json(429, {"error": "Too many changes; retry in a minute."})
+                        return False
+                    writes.append(now)
+            return True
 
         def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
             return
@@ -91,6 +134,8 @@ def make_handler(ctx: ChatAppContext | Callable[[BaseHTTPRequestHandler], ChatAp
             self.send_header("Content-Security-Policy", _CSP_HEADER)
 
         def do_GET(self) -> None:  # noqa: N802
+            if not self._authorized():
+                return
             cur_ctx = self._ctx()
             parsed = urlparse(self.path)
             path = parsed.path
@@ -256,6 +301,8 @@ def make_handler(ctx: ChatAppContext | Callable[[BaseHTTPRequestHandler], ChatAp
             self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
 
         def do_POST(self) -> None:  # noqa: N802
+            if not self._authorized():
+                return
             cur_ctx = self._ctx()
             parsed = urlparse(self.path)
             path = parsed.path
@@ -443,18 +490,7 @@ def make_handler(ctx: ChatAppContext | Callable[[BaseHTTPRequestHandler], ChatAp
                 return
 
             if path == "/api/sandbox/run":
-                if not cur_ctx.allow_server_sandbox:
-                    self._send_json(
-                        HTTPStatus.FORBIDDEN,
-                        {"error": "Server Python sandbox is disabled on public cloud deployments for security."},
-                    )
-                    return
-                lang = str(data.get("language") or "python").strip().lower()
-                if lang not in ("python", "py"):
-                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": f"Server sandbox only runs Python; got {lang!r}."})
-                    return
-                res = run_python_sandbox(str(data.get("code") or ""))
-                self._send_json(HTTPStatus.OK, res)
+                self._send_json(HTTPStatus.FORBIDDEN, {"error": "Python execution is disabled."})
                 return
 
             if path == "/api/vault/restore":
@@ -552,6 +588,8 @@ def make_handler(ctx: ChatAppContext | Callable[[BaseHTTPRequestHandler], ChatAp
             self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
 
         def do_PATCH(self) -> None:  # noqa: N802
+            if not self._authorized():
+                return
             cur_ctx = self._ctx()
             parsed = urlparse(self.path)
             parts = [p for p in parsed.path.split("/") if p]
@@ -667,6 +705,8 @@ def make_handler(ctx: ChatAppContext | Callable[[BaseHTTPRequestHandler], ChatAp
             self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
 
         def do_DELETE(self) -> None:  # noqa: N802
+            if not self._authorized():
+                return
             cur_ctx = self._ctx()
             parsed = urlparse(self.path)
             parts = [p for p in parsed.path.split("/") if p]

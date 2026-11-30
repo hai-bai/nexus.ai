@@ -38,7 +38,20 @@ ollama serve
 ollama pull gemma4:e4b
 ```
 
-2. Launch the **Local Web UI**:
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:e2a353b80851b1599494e593ba80109108135573838ae95d04456f08bf3d4c27 -->
+
+2. Generate a random password of at least 32 characters in your password manager, then set it in your shell without adding it to shell history:
+
+```bash
+read -rs -p "Nexus owner password: " NEXUS_OWNER_PASSWORD; echo
+export NEXUS_OWNER_PASSWORD
+```
+
+Launch the **Local Web UI** and sign in as `owner` with that password:
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 ```bash
 python3 offline_chatbot/app.py
@@ -66,14 +79,21 @@ python3 offline_chatbot/app.py --backend openai-compat --base-url http://127.0.0
 python3 -m unittest offline_chatbot/test_offline_chatbot.py -v
 ```
 
-## Deploying & Sharing With Friends (Vercel, Cloudflare, & Cloud Providers)
+<!-- coderabbit-ai-generated:v1 -->
 
-`offline_chatbot` includes [vercel.json](vercel.json), [requirements.txt](requirements.txt), and [api/index.py](api/index.py) using Python's zero-dependency `BaseHTTPRequestHandler` streaming entrypoint with per-browser workspace isolation (`X-Nexus-Workspace`) so friends opening the same deployment never share conversations or uploaded files:
+<!-- coderabbit-ai-generated-section:v1:4157f1016e64eafbae506feff77aac3c929ec35440f8df9fef8b53dc0b815cf3 -->
 
-1. **Vercel:** Set the Vercel project **Root Directory** to `offline_chatbot` (or deploy `offline_chatbot/` via Vercel CLI / Vercel plugin).
-2. **Cloudflare Tunnel (Self-Hosted Free Instant URL):** Run Nexus locally (`python3 offline_chatbot/app.py`) and expose it over HTTPS via `cloudflared tunnel --url http://127.0.0.1:8765` (with `--allow-remote` if needed for remote models), or host the Python app on **Railway / Render / Fly.io**.
-3. **Persistence Across Visits:**
-   - **Browser Vault (`IndexedDB`) — Zero setup:** Each visitor's browser automatically mirrors chats, projects, memories, and settings into local browser `IndexedDB` (`nexus_vault`) and restores automatically on cold starts.
-   - **Turso Cloud Sync (Optional owner cross-device sync):** Set `TURSO_DATABASE_URL` (`libsql://...`) and `TURSO_AUTH_TOKEN` in Environment Variables.
-4. **Cloud AI Providers (So friends can chat immediately):**
-   - Set any of `OPENROUTER_API_KEY`, `GROQ_API_KEY`, `GEMINI_API_KEY`, or `OPENAI_API_KEY` (plus optional `OPENROUTER_MODEL` / `GROQ_MODEL` / `GEMINI_MODEL` / `OPENAI_MODEL`) in Vercel Environment Variables **without exposing the secret key to visitors**, OR let each friend connect their own **OpenRouter**, **Groq**, **Gemini**, **Hugging Face**, or custom OpenAI-compatible API key privately inside their browser session via **Customize Nexus**.
+## Deploying the owner workspace
+
+Each deployment serves **one owner**. Run a separate deployment, password, and database for each person. In your hosting secret settings, set `NEXUS_OWNER_PASSWORD` to a randomly generated password of at least 32 characters and redeploy. Use HTTPS for every remote connection; the local server itself speaks HTTP. Without a configured password the server denies access. On Firebase Hosting, open `/api/settings` to sign in before opening the static UI if the browser does not prompt automatically.
+
+For Vercel, set the project root to `offline_chatbot`. If using Turso, give the owner a dedicated database and token; set `TURSO_DATABASE_URL` and `TURSO_AUTH_TOKEN` only after checking the old snapshot. Export and back up any existing workspaces before upgrading. Browser workspace headers and visitor databases are no longer used for login. The new owner vault does not automatically import old browser data. Use a private browser profile for sensitive chats.
+
+The Python and JavaScript snippet runners are disabled. HTML and SVG previews are scriptless. Remote custom providers require HTTPS and cannot redirect; loopback providers are for local use. Provider keys entered through the UI last only until the process restarts. For a persistent hosted provider, set its key in deployment secret settings.
+
+## Upgrading an existing installation
+
+The upgrade clears legacy provider key fields in the live database. Rotate keys previously stored there and review old backups, SQLite journals, and Git history. Removing tracked databases from the current tree does not erase earlier commits or copies of the repository.
+
+
+<!-- /coderabbit-ai-generated:v1 -->

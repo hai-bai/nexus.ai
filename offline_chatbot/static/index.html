@@ -3469,7 +3469,7 @@
     <span id="artifactRunMeta" style="font-size:11.5px;color:var(--muted);">Sandboxed locally</span>
   </div>
   <div class="artifact-body">
-    <iframe class="artifact-frame" id="artifactSandboxFrame" sandbox="allow-scripts" title="Artifact Sandboxed Preview" hidden></iframe>
+    <iframe class="artifact-frame" id="artifactSandboxFrame" sandbox="" title="Artifact Sandboxed Preview" hidden></iframe>
     <div class="artifact-svg-host" id="artifactSvgHost" hidden></div>
     <div class="artifact-console" id="artifactConsole" hidden>Ready. Click Run to execute safely.</div>
     <textarea class="artifact-source-edit" id="artifactSourceEdit" spellcheck="false" hidden></textarea>
@@ -3920,9 +3920,6 @@ function renderMarkdown(md) {
     if (["html", "svg", "mermaid"].includes(kind)) {
       btns.push(`<button class="code-action-btn primary" type="button" data-art-action="preview" data-art-lang="${escapeHtml(kind)}">Preview</button>`);
     }
-    if (["python", "javascript"].includes(kind)) {
-      btns.push(`<button class="code-action-btn primary" type="button" data-art-action="run" data-art-lang="${escapeHtml(kind)}">Run</button>`);
-    }
     btns.push(`<button class="code-action-btn" type="button" onclick="copyCode(this)">Copy</button>`);
     codeBlocks.push(
       `<pre><span class="code-topbar">${label}<span class="code-actions">${btns.join("")}</span></span><code>${escaped}</code></pre>`
@@ -4247,104 +4244,14 @@ function showArtifactView(tab) {
   }
 }
 
-async function runArtifactCode(lang, code) {
-  showArtifactView("console");
-  const con = el("artifactConsole");
-  const meta = el("artifactRunMeta");
-  con.textContent = `Running ${lang} in sandbox...\n`;
-  if (meta) meta.textContent = "Executing...";
-
-  if (lang === "javascript") {
-    if (artifactState.worker) {
-      artifactState.worker.terminate();
-      artifactState.worker = null;
-    }
-    const logs = [];
-    const started = performance.now();
-    const workerSrc = `
-      self.onmessage = async (ev) => {
-        const logs = [];
-        const fmt = (v) => { try { return typeof v === "string" ? v : JSON.stringify(v); } catch { return String(v); } };
-        const console = {
-          log: (...a) => logs.push(a.map(fmt).join(" ")),
-          warn: (...a) => logs.push("[warn] " + a.map(fmt).join(" ")),
-          error: (...a) => logs.push("[err] " + a.map(fmt).join(" ")),
-        };
-        try {
-          const AsyncFn = Object.getPrototypeOf(async function(){}).constructor;
-          const fn = new AsyncFn("console", ev.data.code);
-          const res = await fn(console);
-          if (res !== undefined) logs.push("=> " + fmt(res));
-          self.postMessage({ ok: true, out: logs.join("\\n") });
-        } catch (err) {
-          self.postMessage({ ok: false, out: logs.join("\\n"), err: String(err && err.stack || err) });
-        }
-      };
-    `;
-    const blobUrl = URL.createObjectURL(new Blob([workerSrc], { type: "application/javascript" }));
-    const worker = new Worker(blobUrl);
-    artifactState.worker = worker;
-    const timer = setTimeout(() => {
-      worker.terminate();
-      URL.revokeObjectURL(blobUrl);
-      con.textContent = (con.textContent || "") + "\nExecution timed out after 3s.";
-      if (meta) meta.textContent = "Timed out (3s)";
-    }, 3000);
-    worker.onmessage = (ev) => {
-      clearTimeout(timer);
-      URL.revokeObjectURL(blobUrl);
-      const ms = Math.round(performance.now() - started);
-      const d = ev.data || {};
-      con.textContent = d.ok
-        ? (d.out || "(Completed with no console output)")
-        : `${d.out ? d.out + "\n" : ""}Error: ${d.err}`;
-      if (meta) meta.textContent = d.ok ? `JS Worker OK (${ms}ms)` : `JS Error (${ms}ms)`;
-    };
-    worker.postMessage({ code });
-    return;
-  }
-
-  if (lang === "python") {
-    if (state.sandboxEnabled === false) {
-      con.textContent = "Server-side Python sandbox is disabled on public cloud deployments for security.\nJavaScript snippets still run cleanly inside your browser Web Worker.";
-      if (meta) meta.textContent = "Disabled on cloud";
-      return;
-    }
-    try {
-      const res = await api("/api/sandbox/run", {
-        method: "POST",
-        body: JSON.stringify({ language: "python", code }),
-      });
-      const chunks = [];
-      if (res.stdout) chunks.push(res.stdout);
-      if (res.stderr) chunks.push(`[stderr]\n${res.stderr}`);
-      con.textContent = chunks.join("\n") || "(Completed with no output)";
-      if (meta) meta.textContent = `Python exit ${res.exit_code} (${res.elapsed_ms}ms)`;
-    } catch (err) {
-      con.textContent = `Sandbox unavailable: ${err.message}`;
-      if (meta) meta.textContent = "Sandbox error";
-    }
-    return;
-  }
-
-  con.textContent = `Interactive preview active for ${lang.toUpperCase()}. Switch to Preview tab.`;
-}
-
-function openArtifact(lang, code, action = "preview") {
-  artifactState.lang = lang || "html";
-  artifactState.code = code || "";
-  el("artifactLangBadge").textContent = (artifactState.lang || "text").toUpperCase();
-  el("artifactTitle").textContent = ["python", "javascript"].includes(artifactState.lang)
-    ? "Sandboxed Code Runner"
-    : "Interactive Preview";
-  el("artifactRunBtn").textContent = ["python", "javascript"].includes(artifactState.lang) ? "Run" : "Refresh";
+function openArtifact(lang, code) {
+  artifactState.lang = lang;
+  artifactState.code = code;
+  el("artifactLangBadge").textContent = lang.toUpperCase();
+  el("artifactTitle").textContent = "Preview";
+  el("artifactRunBtn").textContent = "Refresh";
   el("artifactPane").classList.add("open");
-  if (action === "run" || ["python", "javascript"].includes(artifactState.lang)) {
-    runArtifactCode(artifactState.lang, artifactState.code);
-  } else {
-    showArtifactView("preview");
-    if (el("artifactRunMeta")) el("artifactRunMeta").textContent = "Isolated sandbox";
-  }
+  showArtifactView("preview");
 }
 
 function resolveEffectiveTheme(themePref) {
@@ -4368,27 +4275,9 @@ function applyAppearance(settings) {
   }));
 }
 
-function getWorkspaceId() {
-  let ws = "";
-  try {
-    ws = localStorage.getItem("nexus_ws_id") || "";
-    if (!/^[A-Za-z0-9_-]{8,48}$/.test(ws)) {
-      const rand = typeof crypto !== "undefined" && crypto.getRandomValues
-        ? Array.from(crypto.getRandomValues(new Uint8Array(10)), (b) => b.toString(16).padStart(2, "0")).join("")
-        : `ws${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
-      ws = rand.slice(0, 24);
-      localStorage.setItem("nexus_ws_id", ws);
-    }
-    document.cookie = `nexus_ws=${ws}; Path=/; SameSite=Lax`;
-  } catch {}
-  return ws;
-}
-
 async function api(path, opts = {}) {
-  const ws = getWorkspaceId();
-  const wsHeaders = ws ? { "X-Nexus-Workspace": ws } : {};
   const res = await fetch(path, {
-    headers: { "Content-Type": "application/json", ...wsHeaders, ...(opts.headers || {}) },
+    headers: { "Content-Type": "application/json", ...(opts.headers || {}) },
     ...opts,
   });
   if (!res.ok) {
@@ -6878,10 +6767,9 @@ async function consumeStream(url, bodyObj) {
   };
 
   try {
-    const ws = getWorkspaceId();
     const res = await fetch(url, {
       method: "POST",
-      headers: { "Content-Type": "application/json", ...(ws ? { "X-Nexus-Workspace": ws } : {}) },
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify(bodyObj),
       signal: state.abortController.signal,
     });
@@ -7890,10 +7778,9 @@ async function pullAndPreferCatalogModel(rawId, explicitPullTag = "") {
   }
   statusEl.textContent = `Downloading ${pullTag} via local Ollama...`;
   try {
-    const ws = getWorkspaceId();
     const res = await fetch("/api/ollama/pull", {
       method: "POST",
-      headers: { "Content-Type": "application/json", ...(ws ? { "X-Nexus-Workspace": ws } : {}) },
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ model: pullTag }),
     });
     const reader = res.body.getReader();
@@ -8266,11 +8153,7 @@ el("artifactRunBtn")?.addEventListener("click", () => {
   if (artifactState.tab === "source" && el("artifactSourceEdit")) {
     artifactState.code = el("artifactSourceEdit").value;
   }
-  if (["python", "javascript"].includes(artifactState.lang)) {
-    runArtifactCode(artifactState.lang, artifactState.code);
-  } else {
-    showArtifactView("preview");
-  }
+  showArtifactView("preview");
 });
 el("artifactDownloadBtn")?.addEventListener("click", () => {
   if (artifactState.tab === "source" && el("artifactSourceEdit")) {
@@ -8816,7 +8699,7 @@ if (window.ResizeObserver && el("dinoStage")) {
 function openNexusIDB() {
   return new Promise((resolve, reject) => {
     if (!("indexedDB" in window)) return reject(new Error("IndexedDB unavailable"));
-    const req = indexedDB.open("nexus_vault", 1);
+    const req = indexedDB.open("nexus_owner_vault", 1);
     req.onupgradeneeded = () => {
       const db = req.result;
       if (!db.objectStoreNames.contains("workspace")) db.createObjectStore("workspace");

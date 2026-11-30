@@ -19,7 +19,8 @@ import time
 from typing import Any, Iterator, Optional
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, quote_plus, unquote, urlparse
-from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
+from http.client import HTTPConnection, HTTPSConnection
+from urllib.request import HTTPHandler, HTTPSHandler, ProxyHandler, HTTPRedirectHandler, Request, build_opener, urlopen
 import xml.etree.ElementTree as ET
 
 
@@ -826,6 +827,61 @@ def _is_safe_public_url(url: str) -> bool:
     return True
 
 
+def _public_connection(address, timeout, source_address):
+    """Connect to a checked numeric address; TLS still verifies the original hostname."""
+    host, port = address
+    addresses = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    for _, _, _, _, addr in addresses:
+        ip = ipaddress.ip_address(addr[0])
+        if not ip.is_global or ip.is_multicast or ip.is_reserved:
+            raise OSError("Non-public destination blocked")
+    last_error = OSError("No public address available")
+    for family, kind, proto, _, addr in addresses:
+        sock = socket.socket(family, kind, proto)
+        try:
+            sock.settimeout(timeout)
+            if source_address:
+                sock.bind(source_address)
+            sock.connect(addr)
+            return sock
+        except OSError as exc:
+            last_error = exc
+            sock.close()
+    raise last_error
+
+
+class _PublicHTTP(HTTPHandler):
+    def http_open(self, req):
+        def connection(*args, **kwargs):
+            conn = HTTPConnection(*args, **kwargs)
+            conn._create_connection = _public_connection
+            return conn
+        return self.do_open(connection, req)
+
+
+class _PublicHTTPS(HTTPSHandler):
+    def https_open(self, req):
+        def connection(*args, **kwargs):
+            conn = HTTPSConnection(*args, **kwargs)
+            conn._create_connection = _public_connection
+            return conn
+        return self.do_open(connection, req)
+
+
+class _DenyRedirect(HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        raise ValueError("Provider redirects are disabled")
+
+
+def _provider_open(req, *, timeout):
+    host = urlparse(req.full_url).hostname
+    if host in ("127.0.0.1", "::1", "localhost"):
+        return build_opener(ProxyHandler({}), _DenyRedirect()).open(req, timeout=timeout)
+    if urlparse(req.full_url).scheme != "https":
+        raise ValueError("Remote providers require HTTPS")
+    return build_opener(ProxyHandler({}), _DenyRedirect(), _PublicHTTPS()).open(req, timeout=timeout)
+
+
 class _PublicOnlyRedirectHandler(HTTPRedirectHandler):
     """Ensure HTTP redirects never jump onto local/private/metadata networks."""
 
@@ -919,7 +975,7 @@ def fetch_public_url_excerpt(url: str, *, timeout: float = 6.0, max_chars: int =
     """Safely fetch and extract readable text from a public HTTP(S) webpage."""
     if not _is_safe_public_url(url):
         return None
-    opener = build_opener(_PublicOnlyRedirectHandler())
+    opener = build_opener(ProxyHandler({}), _PublicOnlyRedirectHandler(), _PublicHTTP(), _PublicHTTPS())
     req = Request(url, headers={"User-Agent": "Nexus-WebReader/1.0 (+local-first)"}, method="GET")
     try:
         with opener.open(req, timeout=timeout) as resp:
@@ -1267,7 +1323,7 @@ def fetch_entity_card(query: str, *, timeout: float = 5.0) -> Optional[dict[str,
     thumb_url = str((data.get("thumbnail") or {}).get("source") or "").strip()
     if thumb_url and _is_safe_public_url(thumb_url):
         try:
-            opener = build_opener(_PublicOnlyRedirectHandler())
+            opener = build_opener(ProxyHandler({}), _PublicOnlyRedirectHandler(), _PublicHTTP(), _PublicHTTPS())
             img_req = Request(thumb_url, headers={"User-Agent": "Nexus-WebReader/1.0 (+local-first)"}, method="GET")
             with opener.open(img_req, timeout=min(timeout, 3.5)) as ir:
                 ctype = (ir.headers.get("Content-Type") or "image/jpeg").split(";")[0].strip().lower()
@@ -1395,7 +1451,7 @@ class OllamaBackend:
     def list_models(self) -> list[str]:
         req = Request(f"{self.base_url}/api/tags", method="GET")
         try:
-            with urlopen(req, timeout=5.0) as resp:
+            with _provider_open(req, timeout=5.0) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
         except (URLError, HTTPError, OSError) as exc:
             raise BackendError(
@@ -1449,7 +1505,7 @@ class OllamaBackend:
                 headers={"Content-Type": "application/json"},
                 method="POST",
             )
-            with urlopen(req, timeout=self.timeout) as resp:
+            with _provider_open(req, timeout=self.timeout) as resp:
                 for raw_line in resp:
                     line = raw_line.decode("utf-8").strip()
                     if not line:
@@ -1521,7 +1577,7 @@ class OllamaBackend:
             method="POST",
         )
         try:
-            with urlopen(req, timeout=1800.0) as resp:
+            with _provider_open(req, timeout=1800.0) as resp:
                 for raw_line in resp:
                     line = raw_line.decode("utf-8").strip()
                     if not line:
@@ -1587,7 +1643,7 @@ class OpenAICompatBackend:
     def list_models(self) -> list[str]:
         req = Request(f"{self.base_url}/models", headers=self._build_headers(), method="GET")
         try:
-            with urlopen(req, timeout=10.0) as resp:
+            with _provider_open(req, timeout=10.0) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
         except HTTPError as exc:
             body = exc.read().decode("utf-8", errors="replace")
@@ -1653,7 +1709,7 @@ class OpenAICompatBackend:
             method="POST",
         )
         try:
-            with urlopen(req, timeout=self.timeout) as resp:
+            with _provider_open(req, timeout=self.timeout) as resp:
                 for raw_line in resp:
                     line = raw_line.decode("utf-8").strip()
                     if not line or not line.startswith("data:"):

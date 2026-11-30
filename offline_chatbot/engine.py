@@ -12,14 +12,6 @@ from typing import Any, Iterator, Optional
 
 _THINK_PAIR_RE = re.compile(r"<(?:think|thought)>(.*?)</(?:think|thought)>", re.IGNORECASE | re.DOTALL)
 _SANDBOX_PAIR_RE = re.compile(r"<sandbox_python>(.*?)</sandbox_python>", re.IGNORECASE | re.DOTALL)
-_SANDBOX_HINT_RE = re.compile(
-    r"(?:\d+\s*[*+/^%-]\s*\d+|calculate|compute|solve|factorial|prime|average|percent|probability|"
-    r"how\s+many|count\s+(?:the|all|each|letters|words|occurrences)|equation|python|debug|"
-    r"verify|algorithm|regex|json|csv|sort|sum|total|days\s+between|convert\s+\d)",
-    re.IGNORECASE,
-)
-
-
 def _split_inline_think(raw: str) -> tuple[str, str]:
     """Extract inline `<think>`/`<thought>` blocks from text content into `(visible_text, thinking)`."""
     thinks: list[str] = [m.group(1).strip() for m in _THINK_PAIR_RE.finditer(raw) if m.group(1).strip()]
@@ -33,51 +25,6 @@ def _split_inline_think(raw: str) -> tuple[str, str]:
                 thinks.append(unclosed)
             visible = visible[:open_idx]
     return visible.strip(), "\n\n".join(thinks).strip()
-
-
-_MATH_EXPR_RE = re.compile(
-    r"(?<![A-Za-z0-9_.])\(?-?\d+(?:\.\d+)?(?:\s*(?:\*\*|//|[+\-*/%])\s*\(?-?\d+(?:\.\d+)?\)?)+(?![A-Za-z0-9_.])"
-)
-
-
-def _needs_sandbox_tool(query: str, *, verify_on: bool = False) -> bool:
-    """Return True when exact Python computation/verification can sharpen thinking."""
-    if verify_on:
-        return True
-    cleaned = (query or "").strip()
-    return bool(cleaned and _SANDBOX_HINT_RE.search(cleaned))
-
-
-def _try_precompute_math_sandbox(query: str) -> Optional[dict[str, Any]]:
-    """Run explicit numeric arithmetic inside the Python sandbox before thinking so local models never guess."""
-    cleaned = (query or "").replace(",", "")
-    if re.search(r"\b\d{4}-\d{2}-\d{2}\b", cleaned):
-        cleaned = re.sub(r"\b\d{4}-\d{2}-\d{2}\b", " ", cleaned)
-    matches = _MATH_EXPR_RE.findall(cleaned)
-    if not matches:
-        return None
-    for raw_expr in matches:
-        expr = raw_expr.strip()
-        # Require at least one non-hyphen operator or whitespace-separated subtraction
-        if not re.search(r"(?:\*\*|//|[+*/%]|\s-\s)", expr):
-            continue
-        if "**" in expr:
-            exp_parts = re.findall(r"\*\*\s*(-?\d+)", expr)
-            if any(abs(int(x)) > 100 for x in exp_parts):
-                continue
-        if expr.count("(") != expr.count(")"):
-            continue
-        code = f"print({expr})"
-        res = run_python_sandbox(code, timeout=2.0, strict_math_only=True)
-        if res.get("ok") and (res.get("stdout") or "").strip():
-            out_val = res["stdout"].strip().splitlines()[0][:80]
-            return {
-                "expr": expr,
-                "code": code,
-                "result": out_val,
-                "elapsed_ms": int(res.get("elapsed_ms") or 0),
-            }
-    return None
 
 
 def _deduplicate_thinking_vs_answer(thinking: str, answer: str) -> tuple[str, str]:
@@ -123,7 +70,6 @@ from .backends import (
     search_web_duckduckgo,
     search_web_multi,
 )
-from .sandbox import run_python_sandbox
 from .storage import DocumentHit, OfflineStore
 
 
@@ -629,14 +575,6 @@ class ChatEngine:
             return
 
         verify_on = bool(conv.get("verification_mode")) or bool(extend_reasoning)
-        sandbox_allowed_here = not bool(os.environ.get("VERCEL"))
-        sandbox_precompute = None if (voice_mode or not sandbox_allowed_here) else _try_precompute_math_sandbox(cleaned_input)
-        sandbox_armed = (
-            sandbox_allowed_here
-            and _needs_sandbox_tool(cleaned_input, verify_on=verify_on)
-            and not voice_mode
-            and sandbox_precompute is None
-        )
         # Automatic (Fast) keeps think=False for snappy responses;
         # Reasoning (Verify) enables think=True cleanly while bounding runaway thinking budgets.
         think_mode: Optional[bool] = True if verify_on else False
@@ -660,8 +598,6 @@ class ChatEngine:
             web_results=web_results,
             web_note=web_note,
             voice_mode=voice_mode,
-            sandbox_enabled=sandbox_armed,
-            sandbox_precompute=sandbox_precompute,
             reply_to=clean_reply_to,
             extend_reasoning=extend_reasoning,
         )
@@ -669,27 +605,6 @@ class ChatEngine:
         text_parts: list[str] = []
         thinking_parts: list[str] = []
         usage: dict[str, int] = {}
-        sandbox_used = bool(sandbox_precompute)
-        if sandbox_precompute:
-            pre_note = (
-                f"**Sandbox Verification (`python`, {sandbox_precompute['elapsed_ms']}ms)**\n"
-                f"```python\n{sandbox_precompute['code']}\n```\n"
-                f"Output: `{sandbox_precompute['result']}`"
-            )
-            thinking_parts.append(pre_note)
-            yield ChatEvent(type="thinking", text=pre_note)
-            yield ChatEvent(
-                type="step",
-                step=_record_step(
-                    {
-                        "id": "sandbox",
-                        "status": "done",
-                        "title": "Verified exact arithmetic in Python Sandbox.",
-                        "detail": f"{sandbox_precompute['expr']} = {sandbox_precompute['result']}",
-                    }
-                ),
-            )
-
         def _open_backend_stream(
             payload_msgs: list[dict[str, Any]],
             *,
@@ -822,60 +737,8 @@ class ChatEngine:
                     close_stream()
 
         try:
-            loop_msgs = list(messages_payload)
-            for _step in range(2 if sandbox_armed else 1):
-                pass_start_idx = len(text_parts)
-                yield from _consume_stream(
-                    loop_msgs,
-                    temp=tuning["temperature"],
-                    max_tok=effective_max_tokens,
-                    think=think_mode,
-                    allow_sandbox_tag=sandbox_armed,
-                )
-                pass_raw = "".join(text_parts[pass_start_idx:])
-                sb_match = _SANDBOX_PAIR_RE.search(pass_raw) if sandbox_armed else None
-                if not sb_match:
-                    break
-                code = sb_match.group(1).strip()
-                if not code:
-                    break
-                sandbox_used = True
-                text_parts = text_parts[:pass_start_idx]
-                sb_res = run_python_sandbox(code, timeout=4.0, strict_math_only=True)
-                obs = (sb_res.get("stdout") or "").strip() or (sb_res.get("stderr") or "").strip() or "(no output)"
-                trace_note = (
-                    f"\n\n**Sandbox Verification (`python`, {sb_res.get('elapsed_ms', 0)}ms)**\n"
-                    f"```python\n{code}\n```\n"
-                    f"Output (`exit {sb_res.get('exit_code', 0)}`):\n```\n{obs[:800]}\n```"
-                )
-                thinking_parts.append(trace_note)
-                yield ChatEvent(type="thinking", text=trace_note)
-                yield ChatEvent(
-                    type="step",
-                    step=_record_step(
-                        {
-                            "id": "sandbox",
-                            "status": "done",
-                            "title": "Verified computation in Python Sandbox.",
-                            "detail": f"exit {sb_res.get('exit_code', 0)} · {obs[:120]}",
-                        }
-                    ),
-                )
-                loop_msgs = loop_msgs + [
-                    {"role": "assistant", "content": f"<sandbox_python>{code}</sandbox_python>"},
-                    {
-                        "role": "user",
-                        "content": (
-                            f"Verified Python Sandbox Result (exit_code={sb_res.get('exit_code', 0)}):\n"
-                            f"stdout:\n{sb_res.get('stdout', '').strip() or '(empty)'}\n"
-                            f"stderr:\n{sb_res.get('stderr', '').strip() or '(empty)'}\n\n"
-                            "Now give ONLY the direct, accurate final answer grounded in this verified output without emitting <sandbox_python> again."
-                        ),
-                    },
-                ]
-                sandbox_armed = False
-                think_mode = False
-
+            yield from _consume_stream(messages_payload, temp=tuning["temperature"],
+                                       max_tok=effective_max_tokens, think=think_mode)
             raw_text = "".join(text_parts)
             raw_text = _SANDBOX_PAIR_RE.sub("", raw_text)
             if "<think>" in raw_text.lower() or "<thought>" in raw_text.lower():
@@ -890,7 +753,7 @@ class ChatEngine:
                 thinking_so_far = "".join(thinking_parts).strip()
                 recovery_budget = max(int(configured_max or 1024), 1024)
                 if thinking_so_far:
-                    recovery_msgs = list(loop_msgs) + [
+                    recovery_msgs = list(messages_payload) + [
                         {
                             "role": "user",
                             "content": (
@@ -911,7 +774,7 @@ class ChatEngine:
 
             if not raw_text.strip():
                 text_parts.clear()
-                retry_msgs = list(loop_msgs) + [
+                retry_msgs = list(messages_payload) + [
                     {
                         "role": "user",
                         "content": "Respond clearly and directly in plain text to the request above.",
@@ -958,7 +821,6 @@ class ChatEngine:
             resolved_topic or cleaned_input,
             web_used=bool(web_results),
             db_used=bool(hits and use_database),
-            sandbox_used=sandbox_used,
         )
         entities, followups = _extract_entities_and_followups(resolved_topic or cleaned_input, full_text, web_results)
 
@@ -976,7 +838,7 @@ class ChatEngine:
                 "is_local": is_local,
                 "mode": preset.id,
                 "elapsed_ms": elapsed_ms,
-                "sandbox_used": sandbox_used,
+                "sandbox_used": False,
                 "task_title": task_title,
                 "steps": timeline_steps,
                 "entities": entities,
@@ -1028,8 +890,6 @@ class ChatEngine:
         web_results: Optional[list[dict[str, str]]] = None,
         web_note: str = "",
         voice_mode: bool = False,
-        sandbox_enabled: bool = False,
-        sandbox_precompute: Optional[dict[str, Any]] = None,
         reply_to: Optional[dict[str, Any]] = None,
         extend_reasoning: bool = False,
     ) -> list[dict[str, Any]]:
@@ -1042,7 +902,7 @@ class ChatEngine:
             "chat (local Ollama/OpenAI-compat)",
             "vision (local OCR & image analysis)",
             "database_rag (active)" if use_database else "prompt_files_only (database off)",
-            "python_sandbox (exact verification)" if sandbox_enabled else "offline_first",
+            "offline_first",
             "web_search (opt-in only)" if conv.get("web_search") else "offline (web disabled)",
         ]
 
@@ -1112,20 +972,6 @@ class ChatEngine:
         global_custom = str(cfg.get("global_system_prompt") or "").strip()
         if global_custom and not conv.get("system_prompt"):
             system_sections.append(f"Additional user instructions:\n{global_custom}")
-
-        if sandbox_precompute:
-            system_sections.append(
-                "# Verified Python Sandbox Result\n"
-                f"Computed `{sandbox_precompute['expr']}` = `{sandbox_precompute['result']}`.\n"
-                "Trust this exact computed value immediately and give the clean final answer without recalculating by hand."
-            )
-        elif sandbox_enabled:
-            system_sections.append(
-                "# Python Computation Sandbox\n"
-                "If exact arithmetic, counting, date logic, or code checking is needed before answering, "
-                "emit ONLY `<sandbox_python>print(...)</sandbox_python>` with zero surrounding explanation. "
-                "You will immediately receive stdout/stderr to write a grounded final answer."
-            )
 
         if hits:
             context_blocks = [

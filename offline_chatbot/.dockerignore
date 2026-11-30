@@ -12,7 +12,6 @@ api/
 vercel.json
 requirements.txt
 test_*.py
-benchmark.py
 *.md
 Dockerfile
 .dockerignore

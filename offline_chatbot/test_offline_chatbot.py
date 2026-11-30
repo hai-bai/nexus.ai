@@ -12,7 +12,9 @@ import tempfile
 import threading
 import unittest
 from urllib.error import HTTPError
-from urllib.request import Request, urlopen
+from urllib.request import Request, urlopen as raw_urlopen
+import os
+from unittest.mock import patch
 
 from offline_chatbot.app import create_server, run_python_sandbox
 from offline_chatbot.backends import (
@@ -32,6 +34,23 @@ from offline_chatbot.backends import (
 from offline_chatbot.cli import handle_cli_command
 from offline_chatbot.engine import ChatEngine, _should_attach_overview_docs
 from offline_chatbot.storage import OfflineStore, _sanitize_fts_query, chunk_text, sanitize_filename
+
+
+_TEST_PASSWORD = "synthetic-test-password-for-nexus-owner"
+_AUTH = "Basic " + base64.b64encode(("owner:" + _TEST_PASSWORD).encode()).decode()
+
+
+def urlopen(req, **kwargs):
+    if isinstance(req, str):
+        req = Request(req)
+    assert req.host.startswith("127.0.0.1:")
+    req.add_unredirected_header("Authorization", _AUTH)
+    return raw_urlopen(req, **kwargs)
+
+
+class OwnerTestCase(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch.dict(os.environ, {"NEXUS_OWNER_PASSWORD": _TEST_PASSWORD}))
 
 
 class _MockOllamaServer:
@@ -150,7 +169,7 @@ class _MockOpenAIServer:
         self._server.server_close()
 
 
-class OfflineChatbotTests(unittest.TestCase):
+class OfflineChatbotTests(OwnerTestCase):
     def test_nexus_is_default_preset_and_dynamic_modes(self) -> None:
         self.assertIn("nexus", MODE_PRESETS)
         self.assertIn("Security Rules", NEXUS_SYSTEM_PROMPT)
@@ -812,7 +831,7 @@ class OfflineChatbotTests(unittest.TestCase):
             store.close()
 
 
-class UpgradedFeaturesTests(unittest.TestCase):
+class UpgradedFeaturesTests(OwnerTestCase):
     def test_auto_router_fts_and_ssrf_guard(self) -> None:
         import tempfile
         from pathlib import Path
@@ -875,20 +894,13 @@ class UpgradedFeaturesTests(unittest.TestCase):
         from pathlib import Path
 
         res = run_python_sandbox("print(6 * 7)")
-        self.assertTrue(res["ok"])
-        self.assertEqual(res["exit_code"], 0)
-        self.assertEqual(res["stdout"].strip(), "42")
-
-        timed = run_python_sandbox("while True:\n    pass\n", timeout=0.3)
-        self.assertFalse(timed["ok"])
-        self.assertEqual(timed["exit_code"], 124)
-        self.assertIn("timed out", timed["stderr"].lower())
+        self.assertFalse(res["ok"])
 
         def _req(url: str, method: str = "GET", payload: dict | None = None) -> tuple[int, dict]:
             data = json.dumps(payload).encode("utf-8") if payload is not None else None
             headers = {"Content-Type": "application/json"} if data is not None else {}
             req = urllib.request.Request(url, data=data, headers=headers, method=method)
-            with urllib.request.urlopen(req, timeout=10) as resp:
+            with urlopen(req, timeout=10) as resp:
                 return resp.status, json.loads(resp.read().decode("utf-8"))
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -902,15 +914,6 @@ class UpgradedFeaturesTests(unittest.TestCase):
                 self.assertEqual(st, 200)
                 self.assertEqual(health.get("storage_mode"), "sqlite")
 
-                st, sres = _req(
-                    f"{base1}/api/sandbox/run",
-                    method="POST",
-                    payload={"language": "python", "code": "print(sum([1, 2, 3, 4]))"},
-                )
-                self.assertEqual(st, 200)
-                self.assertTrue(sres["ok"])
-                self.assertEqual(sres["stdout"].strip(), "10")
-
                 with self.assertRaises(urllib.error.HTTPError) as ctx_err:
                     _req(
                         f"{base1}/api/sandbox/run",
@@ -918,7 +921,7 @@ class UpgradedFeaturesTests(unittest.TestCase):
                         payload={"language": "javascript", "code": "console.log(1)"},
                     )
                 try:
-                    self.assertEqual(ctx_err.exception.code, 400)
+                    self.assertEqual(ctx_err.exception.code, 403)
                 finally:
                     ctx_err.exception.close()
 
@@ -1033,19 +1036,7 @@ class UpgradedFeaturesTests(unittest.TestCase):
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
         from offline_chatbot.engine import (
             _deduplicate_thinking_vs_answer,
-            _needs_sandbox_tool,
-            _try_precompute_math_sandbox,
         )
-
-        self.assertTrue(_needs_sandbox_tool("What is 17 * 29?"))
-        self.assertTrue(_needs_sandbox_tool("Hello", verify_on=True))
-        self.assertFalse(_needs_sandbox_tool("Hello there", verify_on=False))
-
-        pre_sb = _try_precompute_math_sandbox("Calculate 173 * 289 carefully")
-        self.assertIsNotNone(pre_sb)
-        assert pre_sb is not None
-        self.assertEqual(pre_sb["result"], "49997")
-        self.assertIsNone(_try_precompute_math_sandbox("Date is 2026-11-27 today"))
 
         t_out, a_out = _deduplicate_thinking_vs_answer("Step 1 check.\n\nStep 1 check.", "Step 1 check.")
         self.assertEqual(t_out, "")
@@ -1114,12 +1105,7 @@ class UpgradedFeaturesTests(unittest.TestCase):
             evs = list(engine.stream_turn(conv["id"], "Count the distinct vowels in hippopotamus carefully"))
             done_msg = evs[-1].message
             assert done_msg is not None
-            self.assertEqual(done_msg["content"], "There are 4 distinct vowels.")
-            self.assertTrue(done_msg["metadata"].get("sandbox_used"))
-            self.assertIn("4", done_msg["thinking"])
-            self.assertNotIn("<sandbox_python>", done_msg["content"])
-            self.assertGreaterEqual(len(captured_payloads), 2)
-            self.assertIn("4", captured_payloads[1]["messages"][-1]["content"])
+            self.assertFalse(done_msg["metadata"].get("sandbox_used"))
 
             # 2) Single-prompt attached file vs Database OFF/ON isolation + reply_to
             store.index_document("brain_db.txt", "Secret database keyword is NEPTUNE.", conversation_id=None)
@@ -1478,8 +1464,7 @@ class UpgradedFeaturesTests(unittest.TestCase):
         self.assertIn("Blocked", blocked_open["stderr"])
 
         ok_math = run_python_sandbox("import math\nprint(math.factorial(6))", strict_math_only=True)
-        self.assertTrue(ok_math["ok"])
-        self.assertEqual(ok_math["stdout"].strip(), "720")
+        self.assertFalse(ok_math["ok"])
 
         # 2. Provider SSRF guard rejects private/loopback when allow_private=False
         with self.assertRaises(ValueError):
@@ -1604,18 +1589,8 @@ class UpgradedFeaturesTests(unittest.TestCase):
             try:
                 sys.modules.pop("offline_chatbot.api.index", None)
                 mod = importlib.import_module("offline_chatbot.api.index")
-                class _ReqStub:
-                    def __init__(self, ws: str) -> None:
-                        self.headers = {"X-Nexus-Workspace": ws}
-
-                ctx_a = mod._resolve_workspace_context(_ReqStub("friend_alpha_01"))
-                ctx_b = mod._resolve_workspace_context(_ReqStub("friend_beta_02"))
-                self.assertIsNot(ctx_a.store, ctx_b.store)
-                ctx_a.store.create_conversation(title="Alice Private Secret")
-                b_convs = ctx_b.store.list_conversations()
-                self.assertFalse(any(c["title"] == "Alice Private Secret" for c in b_convs))
-                self.assertFalse(ctx_a.allow_server_sandbox)
-                self.assertFalse(ctx_a.allow_private_providers)
+                self.assertFalse(mod._CTX.allow_server_sandbox)
+                self.assertFalse(mod._CTX.allow_private_providers)
             finally:
                 if mod is not None:
                     for ws_ctx in getattr(mod, "_WORKSPACES", {}).values():
