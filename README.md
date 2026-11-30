@@ -32,7 +32,18 @@ The model's context window and your device's resources are finite. Browser uploa
 - [Local app and Knowledge Folder guide for v0.2.0](https://github.com/hai-bai/nexus.ai/blob/v0.2.0/offline_chatbot/README.md)
 - [Desktop build instructions for v0.2.0](https://github.com/hai-bai/nexus.ai/blob/v0.2.0/desktop/README.md)
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:ff38be3e430eb5030e3cbc4c5037541f8e380b9e37047ea433d9797802363548 -->
+
 The desktop release is built from the v0.2.0 tag. This default branch does not yet contain the release's security fixes.
+
+## Contributors
+
+- [hai-bai](https://github.com/hai-bai) — project owner
+- [CodeRabbit](https://github.com/coderabbitai) — AI coding contributor
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 
 <!-- /coderabbit-ai-generated:v1 -->
