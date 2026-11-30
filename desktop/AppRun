@@ -1,0 +1,4 @@
+#!/bin/sh
+set -eu
+APPDIR="$(dirname "$(readlink -f "$0")")"
+exec "$APPDIR/usr/nexus/nexus" "$@"

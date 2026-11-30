@@ -81,7 +81,14 @@ class KnowledgeFolder:
                     except ValueError:
                         continue
                     try:
-                        scanned = item.stat(follow_symlinks=False)
+                        # DirEntry.stat() may omit device and inode on Windows.
+                        # stat() supplies them so we can compare the opened file's
+                        # identity without dropping the protection against swaps.
+                        scanned = os.stat(
+                            item.path if directory is None else name,
+                            dir_fd=directory,
+                            follow_symlinks=False,
+                        )
                         if not stat.S_ISREG(scanned.st_mode):
                             continue
                         present.add(name)

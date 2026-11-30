@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Nexus
+Comment=Local AI chat and Knowledge Folder
+Exec=nexus
+Icon=nexus
+Terminal=true
+Categories=Utility;Office;
