@@ -36,12 +36,13 @@ The model's context window and your device's resources are finite. Browser uploa
 
 <!-- coderabbit-ai-generated-section:v1:ff38be3e430eb5030e3cbc4c5037541f8e380b9e37047ea433d9797802363548 -->
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:b67c1379bb1a31ee734431080220320d30f9283c0caf4275904f71cc0ad4b2a2 -->
+
 The desktop release is built from the v0.2.0 tag. This default branch does not yet contain the release's security fixes.
 
-## Contributors
-
-- [hai-bai](https://github.com/hai-bai) — project owner
-- [CodeRabbit](https://github.com/coderabbitai) — AI coding contributor
+<!-- /coderabbit-ai-generated:v1 -->
 
 <!-- /coderabbit-ai-generated:v1 -->
 
