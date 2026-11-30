@@ -38,6 +38,7 @@ from offline_chatbot.backends import (
 )
 from offline_chatbot.benchmark import list_candidate_models, run_model_benchmarks
 from offline_chatbot.engine import ChatEngine
+from offline_chatbot.knowledge import KnowledgeFolder
 from offline_chatbot.sandbox import run_python_sandbox
 from offline_chatbot.storage import OfflineStore, extract_document_text
 from offline_chatbot.turso_sync import is_turso_configured, turso_load_snapshot, turso_save_snapshot
@@ -67,10 +68,12 @@ class ChatAppContext:
         strict_offline: bool = True,
         allow_server_sandbox: Optional[bool] = None,
         allow_private_providers: Optional[bool] = None,
+        knowledge_folder: Optional[KnowledgeFolder] = None,
     ) -> None:
         self.store = store
         self.engine = engine
         self.strict_offline = strict_offline
+        self.knowledge_folder = knowledge_folder
         is_vercel = bool(os.environ.get("VERCEL"))
         self.allow_server_sandbox = False
         self.allow_private_providers = (not is_vercel) if allow_private_providers is None else allow_private_providers
@@ -151,10 +154,11 @@ def make_handler(ctx: ChatAppContext | Callable[[BaseHTTPRequestHandler], ChatAp
                     health["models"] = [cur_ctx.engine.default_model]
                     health["ok"] = True
                 health["strict_offline"] = cur_ctx.strict_offline
+                health["knowledge_local_only"] = cur_ctx.engine.local_only
                 health["vercel"] = bool(os.environ.get("VERCEL"))
                 health["sandbox_enabled"] = cur_ctx.allow_server_sandbox
                 health["storage_mode"] = (
-                    "turso" if os.environ.get("TURSO_DATABASE_URL")
+                    "turso" if os.environ.get("TURSO_DATABASE_URL") and not cur_ctx.engine.local_only
                     else ("ephemeral" if os.environ.get("VERCEL") else "sqlite")
                 )
                 health["device_type"] = "Cloud" if health["vercel"] else "PC"
@@ -166,6 +170,15 @@ def make_handler(ctx: ChatAppContext | Callable[[BaseHTTPRequestHandler], ChatAp
                 health["provider_presets"] = list(PROVIDER_PRESETS.values())
                 health["benchmarks"] = cur_ctx.store.list_benchmarks()
                 self._send_json(HTTPStatus.OK, health)
+                return
+
+            if path == "/api/knowledge-folder":
+                folder = cur_ctx.knowledge_folder
+                self._send_json(HTTPStatus.OK, {
+                    "enabled": folder is not None,
+                    "name": folder.root.name if folder else None,
+                    "document_ids": [v["document_id"] for v in cur_ctx.store.knowledge_entries().values()],
+                })
                 return
 
             if path == "/api/benchmarks":
@@ -290,6 +303,9 @@ def make_handler(ctx: ChatAppContext | Callable[[BaseHTTPRequestHandler], ChatAp
                 return
 
             if path == "/api/entity":
+                if cur_ctx.engine.local_only:
+                    self._send_json(HTTPStatus.OK, {"entity": None})
+                    return
                 entity_q = (query.get("q", [""])[0] or "").strip()
                 if not entity_q:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Entity query 'q' is required"})
@@ -308,6 +324,27 @@ def make_handler(ctx: ChatAppContext | Callable[[BaseHTTPRequestHandler], ChatAp
             path = parsed.path
             data = self._read_json_body()
             if data is None:
+                return
+
+            if path in {"/api/knowledge-folder/refresh", "/api/knowledge-folder/files"}:
+                folder = cur_ctx.knowledge_folder
+                if folder is None:
+                    self._send_json(HTTPStatus.FORBIDDEN, {"error": "Start Nexus locally with --knowledge-folder first."})
+                    return
+                try:
+                    if path == "/api/knowledge-folder/refresh":
+                        self._send_json(HTTPStatus.OK, folder.refresh())
+                    else:
+                        filename = data.get("filename")
+                        payload = data.get("file_base64")
+                        if not isinstance(filename, str) or not isinstance(payload, str) or not payload:
+                            raise ValueError("A filename and file contents are required.")
+                        doc = folder.add_file(filename, base64.b64decode(payload, validate=True))
+                        self._send_json(HTTPStatus.CREATED, {"document": doc})
+                except (ValueError, RuntimeError) as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                except OSError:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Could not access the Knowledge Folder. Check its location and permissions."})
                 return
 
             if path == "/api/conversations":
@@ -503,6 +540,9 @@ def make_handler(ctx: ChatAppContext | Callable[[BaseHTTPRequestHandler], ChatAp
                 return
 
             if path == "/api/vault/turso-sync":
+                if cur_ctx.engine.local_only:
+                    self._send_json(HTTPStatus.FORBIDDEN, {"error": "Cloud sync is disabled for local Knowledge Folder workspaces."})
+                    return
                 if not is_turso_configured():
                     self._send_json(
                         HTTPStatus.BAD_REQUEST,
@@ -718,7 +758,11 @@ def make_handler(ctx: ChatAppContext | Callable[[BaseHTTPRequestHandler], ChatAp
                 self._send_json(HTTPStatus.OK, {"deleted": True})
                 return
             if len(parts) == 3 and parts[0] == "api" and parts[1] == "documents":
-                deleted = cur_ctx.store.delete_document(parts[2])
+                try:
+                    deleted = cur_ctx.store.delete_document(parts[2])
+                except ValueError as exc:
+                    self._send_json(HTTPStatus.CONFLICT, {"error": str(exc)})
+                    return
                 if not deleted:
                     self._send_json(HTTPStatus.NOT_FOUND, {"error": "Document not found"})
                     return
@@ -761,6 +805,7 @@ def make_handler(ctx: ChatAppContext | Callable[[BaseHTTPRequestHandler], ChatAp
                 return {}
             max_bytes = 4 * 1024 * 1024 if os.environ.get("VERCEL") else 24 * 1024 * 1024
             if length > max_bytes:
+                self.close_connection = True
                 limit_mb = max_bytes // (1024 * 1024)
                 self._send_json(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"error": f"Payload exceeds {limit_mb} MB limit"})
                 return None
@@ -864,14 +909,29 @@ def create_server(
     strict_offline: bool = True,
     allow_server_sandbox: Optional[bool] = None,
     allow_private_providers: Optional[bool] = None,
+    knowledge_folder: Optional[Path] = None,
 ) -> tuple[ThreadingHTTPServer, ChatAppContext]:
     """Build the local HTTP server and return `(server, context)`."""
     store = OfflineStore(db_path)
-    backend = create_backend(
-        backend_type,
-        base_url=base_url,
-        strict_offline=strict_offline,
-    )
+    folder = None
+    try:
+        if knowledge_folder is not None or store.knowledge_root() is not None:
+            if host not in {"127.0.0.1", "localhost"} or not strict_offline or os.environ.get("VERCEL") or os.environ.get("CLOUD_RUN"):
+                raise ValueError("Knowledge Folder workspaces require a local server and a local model.")
+        if knowledge_folder is not None:
+            folder = KnowledgeFolder(knowledge_folder, store)
+    except (OSError, ValueError):
+        store.close()
+        raise
+    try:
+        backend = create_backend(
+            backend_type,
+            base_url=base_url,
+            strict_offline=strict_offline,
+        )
+    except (OSError, ValueError):
+        store.close()
+        raise
     engine = ChatEngine(store, backend, default_model=default_model)
     ctx = ChatAppContext(
         store,
@@ -879,6 +939,7 @@ def create_server(
         strict_offline=strict_offline,
         allow_server_sandbox=allow_server_sandbox,
         allow_private_providers=allow_private_providers,
+        knowledge_folder=folder,
     )
     server = ThreadingHTTPServer((host, port), make_handler(ctx))
     return server, ctx
@@ -903,6 +964,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     )
     parser.add_argument("--base-url", default=None, help="Override local backend URL")
     parser.add_argument("--model", default="", help="Default local model name")
+    parser.add_argument("--knowledge-folder", type=Path, help="Existing local folder to index from Settings")
     parser.add_argument(
         "--allow-remote",
         action="store_true",
@@ -910,15 +972,19 @@ def main(argv: Optional[list[str]] = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    server, ctx = create_server(
-        host=args.host,
-        port=args.port,
-        db_path=args.db,
-        backend_type=args.backend,
-        base_url=args.base_url,
-        default_model=args.model,
-        strict_offline=not args.allow_remote,
-    )
+    try:
+        server, ctx = create_server(
+            host=args.host,
+            port=args.port,
+            db_path=args.db,
+            backend_type=args.backend,
+            base_url=args.base_url,
+            default_model=args.model,
+            strict_offline=not args.allow_remote,
+            knowledge_folder=args.knowledge_folder,
+        )
+    except (OSError, ValueError) as exc:
+        parser.error(str(exc))
     print(f"Offline Chatbot running at http://{args.host}:{args.port}")
     print(f"Database: {args.db} | Backend: {ctx.engine.backend.name} ({ctx.engine.backend.base_url})")
     print("Press Ctrl+C to stop.")

@@ -63,6 +63,7 @@ from .backends import (
     build_anti_hallucination_block,
     classify_model_tier,
     create_provider_backend,
+    ensure_loopback_url,
     fetch_public_url_excerpt,
     parse_model_ref,
     render_nexus_prompt,
@@ -288,6 +289,10 @@ class ChatEngine:
         self.default_model = default_model
         self.max_history_chars = max_history_chars
 
+    @property
+    def local_only(self) -> bool:
+        return self.store.knowledge_root() is not None
+
     def resolve_model(
         self,
         requested: str = "",
@@ -343,6 +348,14 @@ class ChatEngine:
             has_docs=has_docs,
         )
         provider_id, model_name = parse_model_ref(model_ref)
+        if self.local_only:
+            if provider_id:
+                raise BackendError("Knowledge Folder workspaces use the local model. Choose a model from the local list.")
+            try:
+                ensure_loopback_url(self.backend.base_url, strict_offline=True)
+            except ValueError as exc:
+                raise BackendError("Knowledge Folder workspaces require a loopback model backend.") from exc
+            return self.backend, model_name, self.backend.name, True
         if provider_id:
             provider = self.store.get_provider(provider_id, include_secrets=True)
             if not provider or not provider.get("enabled", 1):
@@ -489,7 +502,7 @@ class ChatEngine:
         web_results: list[dict[str, str]] = []
         web_queries: list[str] = []
         web_note = ""
-        if bool(conv.get("web_search")):
+        if bool(conv.get("web_search")) and not self.local_only:
             yield ChatEvent(
                 type="step",
                 step=_record_step(
@@ -590,6 +603,8 @@ class ChatEngine:
             verification_mode=verify_on,
         )
         effective_conv = {**conv, "verification_mode": verify_on}
+        if self.local_only:
+            effective_conv["web_search"] = False
         messages_payload = self._build_messages_payload(
             effective_conv,
             hits,

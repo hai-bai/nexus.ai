@@ -11,11 +11,12 @@ import re
 import shutil
 import sqlite3
 import subprocess
+import tempfile
 import threading
 import uuid
 import xml.etree.ElementTree as ET
 import zipfile
-from typing import Any, Optional
+from typing import Any, BinaryIO, Optional
 
 
 def _utc_now() -> str:
@@ -110,31 +111,50 @@ def sanitize_filename(filename: str) -> str:
     return base
 
 
+MAX_DOCUMENT_TEXT_BYTES = 16 * 1024 * 1024
+PDF_TIMEOUT_SECONDS = 60
+
+
+def extract_pdf_text(source: BinaryIO, filename: str) -> str:
+    """Extract from a file descriptor, with bounded output and processing time."""
+    pdftotext_bin = shutil.which("pdftotext")
+    if not pdftotext_bin:
+        raise RuntimeError("PDF extraction requires 'pdftotext' (poppler-utils) on PATH.")
+    with subprocess.Popen(
+        [pdftotext_bin, "-layout", "-", "-"],
+        stdin=source,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+    ) as proc:
+        timer = threading.Timer(PDF_TIMEOUT_SECONDS, proc.kill)
+        timer.start()
+        try:
+            assert proc.stdout is not None
+            output = proc.stdout.read(MAX_DOCUMENT_TEXT_BYTES + 1)
+            if len(output) > MAX_DOCUMENT_TEXT_BYTES:
+                raise RuntimeError("PDF extracted text exceeds 16 MiB. Split the PDF into smaller files.")
+            if proc.wait() != 0:
+                raise RuntimeError(f"Could not extract text from PDF '{filename}' within the processing limits.")
+        finally:
+            timer.cancel()
+            if proc.poll() is None:
+                proc.kill()
+            timer.join()
+    text = output.decode("utf-8", errors="replace").strip()
+    if not text:
+        raise RuntimeError(f"No selectable text found in PDF '{filename}'. Apply OCR first or attach page photos.")
+    return text
+
+
 def extract_document_text(filename: str, raw_bytes: bytes) -> str:
-    """Extract readable text from TXT/MD/code, DOCX, or unlimited-page PDF offline."""
+    """Extract readable text from TXT/MD/code, DOCX, or PDF offline."""
     safe_name = sanitize_filename(filename)
     suffix = Path(safe_name).suffix.lower()
     if suffix == ".pdf":
-        pdftotext_bin = shutil.which("pdftotext")
-        if not pdftotext_bin:
-            raise RuntimeError(
-                "PDF extraction requires 'pdftotext' (poppler-utils) on PATH."
-            )
-        proc = subprocess.run(
-            [pdftotext_bin, "-layout", "-", "-"],
-            input=raw_bytes,
-            capture_output=True,
-            check=False,
-        )
-        if proc.returncode != 0:
-            err = proc.stderr.decode("utf-8", errors="replace").strip()
-            raise RuntimeError(f"Failed to extract text from PDF '{filename}': {err}")
-        text = proc.stdout.decode("utf-8", errors="replace").strip()
-        if not text:
-            raise RuntimeError(
-                f"No selectable text found in PDF '{filename}'. If it is scanned, attach page photos instead."
-            )
-        return text
+        with tempfile.TemporaryFile() as source:
+            source.write(raw_bytes)
+            source.seek(0)
+            return extract_pdf_text(source, safe_name)
     if suffix == ".docx":
         try:
             import io
@@ -288,6 +308,17 @@ class OfflineStore:
                     filename,
                     content,
                     tokenize = 'porter unicode61'
+                );
+
+                CREATE TABLE IF NOT EXISTS knowledge_folder (
+                    slot INTEGER PRIMARY KEY CHECK (slot = 1),
+                    root TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS knowledge_files (
+                    filename TEXT PRIMARY KEY,
+                    fingerprint TEXT NOT NULL,
+                    document_id TEXT NOT NULL UNIQUE REFERENCES documents(id) ON DELETE CASCADE
                 );
 
                 CREATE TABLE IF NOT EXISTS settings (
@@ -751,13 +782,23 @@ class OfflineStore:
         content: str,
         *,
         conversation_id: Optional[str] = None,
+        knowledge_fingerprint: Optional[str] = None,
     ) -> dict[str, Any]:
         """Chunk and index a local text/code document into SQLite FTS5."""
         safe_name = sanitize_filename(filename)
         chunks = chunk_text(content)
         doc_id = uuid.uuid4().hex[:12]
         now = _utc_now()
-        with self._lock:
+        with self._lock, self._conn:
+            if knowledge_fingerprint is not None:
+                if conversation_id is not None or not chunks:
+                    raise ValueError("Folder documents must contain text and belong to the shared library.")
+                existing = self._conn.execute(
+                    "SELECT document_id FROM knowledge_files WHERE filename = ?", (safe_name,)
+                ).fetchone()
+                if existing:
+                    doc_id = existing["document_id"]
+                    self._delete_document_rows(doc_id)
             self._conn.execute(
                 """
                 INSERT INTO documents (id, conversation_id, filename, char_count, chunk_count, created_at)
@@ -780,7 +821,11 @@ class OfflineStore:
                     """,
                     (cur.lastrowid, doc_id, conversation_id or "", safe_name, chunk),
                 )
-            self._conn.commit()
+            if knowledge_fingerprint is not None:
+                self._conn.execute(
+                    "INSERT INTO knowledge_files (filename, fingerprint, document_id) VALUES (?, ?, ?)",
+                    (safe_name, knowledge_fingerprint, doc_id),
+                )
             row = self._conn.execute("SELECT * FROM documents WHERE id = ?", (doc_id,)).fetchone()
             return dict(row)
 
@@ -789,6 +834,7 @@ class OfflineStore:
         conversation_id: Optional[str] = None,
         *,
         global_only: bool = False,
+        include_knowledge: bool = True,
     ) -> list[dict[str, Any]]:
         with self._lock:
             if global_only:
@@ -808,29 +854,54 @@ class OfflineStore:
                 rows = self._conn.execute(
                     "SELECT * FROM documents ORDER BY created_at DESC"
                 ).fetchall()
+            if not include_knowledge:
+                managed = self.knowledge_entries()
+                managed_ids = {r["document_id"] for r in managed.values()}
+                return [dict(r) for r in rows if r["id"] not in managed_ids]
             return [dict(r) for r in rows]
 
-    def delete_document(self, doc_id: str) -> bool:
+    def knowledge_root(self) -> Optional[str]:
         with self._lock:
-            self._conn.execute("DELETE FROM document_chunks_fts WHERE document_id = ?", (doc_id,))
-            cur = self._conn.execute("DELETE FROM documents WHERE id = ?", (doc_id,))
-            self._conn.commit()
-            return cur.rowcount > 0
+            row = self._conn.execute("SELECT root FROM knowledge_folder WHERE slot = 1").fetchone()
+            return row["root"] if row else None
+
+    def bind_knowledge_root(self, root: str) -> None:
+        with self._lock, self._conn:
+            if self.knowledge_root() != root:
+                for row in self.knowledge_entries().values():
+                    self._delete_document_rows(row["document_id"])
+                self._conn.execute("INSERT OR REPLACE INTO knowledge_folder (slot, root) VALUES (1, ?)", (root,))
+
+    def knowledge_entries(self) -> dict[str, dict[str, Any]]:
+        with self._lock:
+            return {
+                r["filename"]: dict(r)
+                for r in self._conn.execute("SELECT filename, fingerprint, document_id FROM knowledge_files")
+            }
+
+    def prune_knowledge(self, present: set[str]) -> int:
+        with self._lock, self._conn:
+            gone = [row["document_id"] for name, row in self.knowledge_entries().items() if name not in present]
+            for doc_id in gone:
+                self._delete_document_rows(doc_id)
+            return len(gone)
+
+    def _delete_document_rows(self, doc_id: str) -> bool:
+        self._conn.execute("DELETE FROM document_chunks_fts WHERE document_id = ?", (doc_id,))
+        return self._conn.execute("DELETE FROM documents WHERE id = ?", (doc_id,)).rowcount > 0
+
+    def delete_document(self, doc_id: str) -> bool:
+        with self._lock, self._conn:
+            if self._conn.execute("SELECT 1 FROM knowledge_files WHERE document_id = ?", (doc_id,)).fetchone():
+                raise ValueError("Remove this file from the Knowledge Folder and refresh the index.")
+            return self._delete_document_rows(doc_id)
 
     def clear_global_documents(self) -> int:
-        with self._lock:
-            count = self._conn.execute(
-                "SELECT COUNT(*) FROM documents WHERE conversation_id IS NULL"
-            ).fetchone()[0]
-            self._conn.execute(
-                """
-                DELETE FROM document_chunks_fts
-                WHERE document_id IN (SELECT id FROM documents WHERE conversation_id IS NULL)
-                """
-            )
-            self._conn.execute("DELETE FROM documents WHERE conversation_id IS NULL")
-            self._conn.commit()
-        return int(count)
+        with self._lock, self._conn:
+            rows = self.list_documents(global_only=True, include_knowledge=False)
+            for row in rows:
+                self._delete_document_rows(row["id"])
+            return len(rows)
 
     def search_documents(
         self,
@@ -1023,7 +1094,7 @@ class OfflineStore:
                                 ).fetchall()
                             ),
                         }
-                        for d in self.list_documents(conv["id"])
+                        for d in self.list_documents(conv["id"], include_knowledge=False)
                     ],
                 }
             )

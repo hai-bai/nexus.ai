@@ -29,7 +29,35 @@ A zero-dependency, offline-first chatbot built on **Python's standard library + 
   - `writer` — emails, docs, editing, tone polish
   - `analyst` — structured comparisons, pros/cons, decision support
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:f081d7cc6c1f185e9de7579c3d10e9d82464141fe1f24c41286e47c171d9ea7c -->
+
+## Knowledge Folder
+
+This feature runs on your computer. Start Nexus with an existing folder and a SQLite database in a writable location outside the downloaded source. Use a dedicated folder on your local disk. Nexus indexes supported documents directly inside that folder. Put files there using your file manager, or choose **Add Files to Folder** in the web UI to save a copy and index it. Existing chat attachments and ordinary Database uploads work as before.
+
+Keep Ollama running with at least one downloaded model. Install `pdftotext` (Poppler) for PDFs, and make sure it is on your PATH. Complete the owner-password step below, then run this command from the extracted source directory, replacing both sample paths:
+
+```bash
+python -m offline_chatbot.app --db "/path/to/nexus-data/workspace.db" --knowledge-folder "/path/to/Knowledge"
+```
+
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:187f4f5b4925cc18ae9906796a9bb0709607e313c1521ed8f189b6d08205496a -->
+
+Open `http://127.0.0.1:8765`, sign in as `owner`, then open **Customize Nexus** and scroll to **Knowledge Folder**. Click **Refresh Folder** after adding, editing, or removing files. Toggle **Use Database** in a chat to search the indexed contents. Keep the same database path between launches to retain your chats, memories, and index.
+
+<!-- /coderabbit-ai-generated:v1 -->
+
+- Folder files are not copied into the vault's document export. Back up the folder itself to preserve originals. Clearing uploaded Database files does not remove or clear the folder.
+- Configuring a Knowledge Folder makes the database a local workspace: model responses use the local backend, and chat web search and Turso sync are disabled. The setting persists with the database; use a separate database for cloud workflows.
+- Direct disk indexing bypasses the HTTP upload limit. PDFs must have selectable text, and extraction is limited to 60 seconds and 16 MiB of text. Large text files can be split before importing. This first release indexes the top level only. Browser uploads still have a size cap; copy larger PDFs into the folder and refresh.
+
 ## Quick Start (With Ollama)
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 1. Start your local Ollama server and pull a model sized for your hardware (for a **6 GB VRAM GPU** like RTX 4050 + 23 GB RAM, `gemma4:e4b`, `qwen3:8b`, `phi4-mini`, or `llama3.2:3b` work great):
 

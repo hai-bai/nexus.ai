@@ -3724,6 +3724,15 @@
                 </div>
 
                 <div class="menu-divider" style="margin:12px 0;"></div>
+                <div class="setting-label">Knowledge Folder</div>
+                <p class="setting-sub" id="knowledgeFolderInfo">Start Nexus with <code>--knowledge-folder</code> and a local folder path to enable this library.</p>
+                <div id="knowledgeFolderActions" hidden>
+                  <button class="pill-outline-btn" type="button" id="refreshKnowledgeFolderBtn">Refresh Folder</button>
+                  <button class="pill-outline-btn" type="button" id="copyToKnowledgeBtn">Add Files to Folder</button>
+                  <input type="file" id="knowledgeFileInput" hidden multiple accept=".pdf,.docx,.txt,.md,.py,.js,.ts,.json,.csv,.log,.yaml,.yml,.html,.css,.sh,.sql,.xml" />
+                </div>
+                <p class="setting-sub" id="knowledgeFolderStatus" role="status"></p>
+                <div class="menu-divider" style="margin:12px 0;"></div>
                 <div class="setting-label">Database (Stored Brain Files · <strong>No Page Limit</strong>)</div>
                 <span class="setting-sub" style="margin-top:-6px;">
                   Store <strong>PDFs (any page count), DOCX, markdown, CSV, JSON, or code</strong> in Nexus's local Database. Toggle <strong>Use Database</strong> in the <strong>+</strong> menu whenever you want Nexus to pull from it.
@@ -3732,7 +3741,7 @@
                 <input type="file" id="memoryFileInput" hidden multiple accept=".pdf,.docx,.txt,.md,.py,.js,.ts,.json,.csv,.log,.yaml,.yml,.html,.css,.sh,.sql,.xml" />
                 <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:4px;">
                   <button class="pill-outline-btn" id="uploadMemoryFileBtn">+ Add files to Database</button>
-                  <button class="pill-danger-btn" id="clearMemoryDocsBtn">Clear Database files</button>
+                  <button class="pill-danger-btn" id="clearMemoryDocsBtn">Clear uploaded Database files</button>
                   <span id="memoryDocStatus" style="font-size:12px;color:var(--muted);"></span>
                 </div>
               </div>
@@ -7242,8 +7251,13 @@ async function loadMemories(query = "") {
 }
 
 async function loadMemoryDocs() {
-  const data = await api("/api/documents?global_only=1");
+  const [data, folder] = await Promise.all([api("/api/documents?global_only=1"), api("/api/knowledge-folder")]);
   state.memoryDocs = data.documents || [];
+  state.knowledgeFileIds = new Set(folder.document_ids || []);
+  el("knowledgeFolderActions").hidden = !folder.enabled;
+  if (folder.enabled) {
+    el("knowledgeFolderInfo").textContent = `${folder.name} · Put files in this folder and refresh to index them. Turn on Use Database in chat to search the folder.`;
+  }
   renderMemoryDocsList();
 }
 
@@ -7270,6 +7284,14 @@ function renderMemoryDocsList() {
         </div>
       </div>
     `;
+    if (state.knowledgeFileIds?.has(d.id)) {
+      const badge = document.createElement("span");
+      badge.className = "setting-sub";
+      badge.textContent = "Knowledge Folder";
+      row.appendChild(badge);
+      wrap.appendChild(row);
+      continue;
+    }
     const delBtn = document.createElement("button");
     delBtn.className = "memory-icon-btn danger";
     delBtn.innerHTML = delSvg;
@@ -8009,6 +8031,65 @@ function bindSettingsEvents() {
   };
 
   el("uploadMemoryFileBtn").onclick = () => el("memoryFileInput").click();
+  const folderStatus = el("knowledgeFolderStatus");
+  const folderRefresh = el("refreshKnowledgeFolderBtn");
+  const folderAdd = el("copyToKnowledgeBtn");
+  const folderInput = el("knowledgeFileInput");
+
+  folderRefresh.onclick = async () => {
+    folderRefresh.disabled = folderAdd.disabled = true;
+    folderStatus.textContent = "Indexing folder…";
+    try {
+      const result = await api("/api/knowledge-folder/refresh", {method: "POST", body: "{}"});
+      await loadMemoryDocs();
+      renderSettingToggles();
+      const failures = result.errors.slice(0, 3).map(e => `${e.filename}: ${e.error}`);
+      folderStatus.textContent = [
+        `${result.indexed} indexed, ${result.unchanged} unchanged, ${result.removed} removed.`,
+        result.errors.length ? `${result.errors.length} skipped.` : "",
+        ...failures,
+      ].filter(Boolean).join(" ");
+    } catch (err) {
+      folderStatus.textContent = `Refresh failed: ${err.message}`;
+    } finally {
+      folderRefresh.disabled = folderAdd.disabled = false;
+    }
+  };
+
+  folderAdd.onclick = () => folderInput.click();
+  folderInput.addEventListener("change", async () => {
+    const files = Array.from(folderInput.files || []);
+    if (!files.length) return;
+    folderRefresh.disabled = folderAdd.disabled = true;
+    const failures = [];
+    let added = 0;
+    try {
+      for (const file of files) {
+        folderStatus.textContent = `Importing ${file.name}…`;
+        try {
+          if (file.size > 17 * 1024 * 1024) {
+            throw new Error("Copy large files into the folder and use Refresh Folder.");
+          }
+          await api("/api/knowledge-folder/files", {
+            method: "POST",
+            body: JSON.stringify({filename: file.name, file_base64: await fileToBase64(file)}),
+          });
+          added++;
+        } catch (err) {
+          failures.push(`${file.name}: ${err.message}`);
+        }
+      }
+      await loadMemoryDocs();
+      renderSettingToggles();
+      folderStatus.textContent = `${added} copied and indexed. ${failures.slice(0, 3).join(" ")}`;
+    } catch (err) {
+      folderStatus.textContent = `Could not reload the library: ${err.message}`;
+    } finally {
+      folderInput.value = "";
+      folderRefresh.disabled = folderAdd.disabled = false;
+    }
+  });
+
   el("memoryFileInput").addEventListener("change", async (e) => {
     const files = Array.from(e.target.files || []);
     if (!files.length) return;
@@ -8045,7 +8126,7 @@ function bindSettingsEvents() {
     }
     await api("/api/documents/clear", { method: "POST", body: "{}" });
     state.clearMemoryDocsConfirm = false;
-    el("clearMemoryDocsBtn").textContent = "Clear Database files";
+    el("clearMemoryDocsBtn").textContent = "Clear uploaded Database files";
     el("memoryDocStatus").textContent = "";
     await loadMemoryDocs();
     if (state.activeId) await selectConversation(state.activeId);

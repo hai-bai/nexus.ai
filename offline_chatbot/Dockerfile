@@ -4,7 +4,7 @@ WORKDIR /app/offline_chatbot
 
 # Copy application code
 COPY app.py backends.py engine.py storage.py sandbox.py \
-     benchmark.py cli.py turso_sync.py __init__.py ./
+     benchmark.py cli.py turso_sync.py knowledge.py __init__.py ./
 COPY static/ static/
 
 # No pip dependencies — stdlib only

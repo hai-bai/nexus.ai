@@ -1,4 +1,14 @@
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:4649cb63369ad5103fbae4369291b6303e8368b83d6524de964291e87bebcb8a -->
+
+## Nexus local app
+
+For offline chat with Ollama, local file uploads, and a persistent Knowledge Folder, follow the [local app setup](offline_chatbot/README.md#knowledge-folder). The download is source code and requires Python, Ollama, a downloaded model, and Poppler for PDF support.
+
 # Stateful Multi-Turn Chat (Gemini Interactions API)
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 A Python CLI chat script built on the GA **Gemini Interactions API** (`google-genai >= 3.5.0`) and the **Gemini 4** model family.
 
