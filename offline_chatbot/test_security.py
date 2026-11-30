@@ -38,6 +38,12 @@ class SecurityTests(unittest.TestCase):
                                         Origin="null", **{"Content-Type": "application/json"}), 403)
                 with patch.dict(os.environ, {"NEXUS_OWNER_PASSWORD": ""}):
                     self.assertEqual(status("GET", "/api/settings", Authorization=auth), 503)
+                with patch("offline_chatbot.app.time.monotonic", return_value=100):
+                    for _ in range(30):
+                        self.assertEqual(status("GET", "/api/settings", Authorization="invalid"), 401)
+                    self.assertEqual(status("GET", "/api/settings", Authorization=auth), 429)
+                with patch("offline_chatbot.app.time.monotonic", return_value=161):
+                    self.assertEqual(status("GET", "/api/settings", Authorization=auth), 200)
             finally:
                 server.shutdown()
                 thread.join()
@@ -69,3 +75,64 @@ class SecurityTests(unittest.TestCase):
             connect.assert_not_called()
         with self.assertRaises(ValueError):
             _DenyRedirect().redirect_request(None, None, 302, "", {}, "https://example.org")
+
+    def test_turso_only_contacts_the_configured_tls_endpoint(self):
+        from offline_chatbot.turso_sync import _turso_pipeline, TursoSyncError
+        with patch.dict(os.environ, {"TURSO_AUTH_TOKEN": "synthetic"}), patch(
+            "offline_chatbot.turso_sync.HTTPSConnection"
+        ) as connect:
+            for url in ("http://example.org", "https://user@example.org", "https://example.org/?key=x"):
+                with patch.dict(os.environ, {"TURSO_DATABASE_URL": url}), self.assertRaises(TursoSyncError):
+                    _turso_pipeline([])
+            connect.assert_not_called()
+            for status in (301, 302, 303, 307, 308):
+                connect.reset_mock()
+                response = connect.return_value.getresponse.return_value.__enter__.return_value
+                response.status = status
+                with patch.dict(os.environ, {"TURSO_DATABASE_URL": "libsql://example.org"}), self.assertRaises(TursoSyncError):
+                    _turso_pipeline([])
+                connect.assert_called_once_with("example.org", None, timeout=6.0)
+                self.assertEqual(connect.return_value.request.call_count, 1)
+                response.read.assert_not_called()
+
+    def test_cloud_run_saved_providers_cannot_select_loopback(self):
+        from offline_chatbot.backends import create_provider_backend
+        with patch.dict(os.environ, {"CLOUD_RUN": "1", "VERCEL": ""}), self.assertRaises(ValueError):
+            create_provider_backend({"provider_type": "ollama", "base_url": "http://localhost:11434"})
+
+    def test_connections_are_bounded_and_capacity_recovers(self):
+        import socket
+        from offline_chatbot.app import WorkspaceHTTPServer
+        with patch.object(WorkspaceHTTPServer, "max_connections", 1):
+            server, ctx = create_server(port=0, db_path=":memory:")
+        server.read_deadline = 0.5
+        accepted = threading.Event()
+        original = server.process_request_thread
+        def process(*args):
+            accepted.set()
+            original(*args)
+        server.process_request_thread = process
+        t = threading.Thread(target=server.serve_forever, daemon=True)
+        t.start()
+        try:
+            addr = server.server_address
+            with socket.create_connection(addr, timeout=3) as idle:
+                self.assertTrue(accepted.wait(2))
+                with socket.create_connection(addr, timeout=2) as extra:
+                    self.assertEqual(extra.recv(1), b"")
+                self.assertEqual(idle.recv(1), b"")
+            # Worker slots are released after socket shutdown.
+            self.assertTrue(server._slots.acquire(timeout=2))
+            server._slots.release()
+            conn = http.client.HTTPConnection(*addr, timeout=2)
+            try:
+                with patch.dict(os.environ, {"NEXUS_OWNER_PASSWORD": "s" * 32}):
+                    conn.request("GET", "/api/settings")
+                    self.assertEqual(conn.getresponse().status, 401)
+            finally:
+                conn.close()
+        finally:
+            server.shutdown()
+            t.join()
+            server.server_close()
+            ctx.store.close()

@@ -7,7 +7,7 @@ import argparse
 import base64
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from collections import deque
+from collections import OrderedDict, deque
 import threading
 import time
 import hmac
@@ -15,6 +15,7 @@ import json
 import os
 from pathlib import Path
 import re
+import socket
 import sys
 from typing import Any, Callable, Optional
 from urllib.parse import parse_qs, urlparse
@@ -59,6 +60,34 @@ _CSP_HEADER = (
 )
 
 
+class WorkspaceHTTPServer(ThreadingHTTPServer):
+    """Limit open client sockets before allocating worker threads."""
+
+    max_connections = 32
+    read_deadline = 30.0
+
+    def __init__(self, *args, **kwargs):
+        self._slots = threading.BoundedSemaphore(self.max_connections)
+        super().__init__(*args, **kwargs)
+
+    def process_request(self, request, client_address):
+        if not self._slots.acquire(blocking=False):
+            self.shutdown_request(request)
+            return
+        try:
+            request.settimeout(self.read_deadline)
+            super().process_request(request, client_address)
+        except BaseException:
+            self._slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._slots.release()
+
+
 class ChatAppContext:
     """Shared application state passed to HTTP request handlers."""
 
@@ -77,9 +106,9 @@ class ChatAppContext:
         self.strict_offline = strict_offline
         self.knowledge_folder = knowledge_folder
         self.turso_lock = threading.RLock()
-        is_vercel = bool(os.environ.get("VERCEL"))
+        hosted = bool(os.environ.get("VERCEL") or os.environ.get("CLOUD_RUN"))
         self.allow_server_sandbox = False
-        self.allow_private_providers = (not is_vercel) if allow_private_providers is None else allow_private_providers
+        self.allow_private_providers = (not hosted) if allow_private_providers is None else allow_private_providers
 
 
 def make_handler(ctx: ChatAppContext | Callable[[BaseHTTPRequestHandler], ChatAppContext]) -> type[BaseHTTPRequestHandler]:
@@ -88,9 +117,51 @@ def make_handler(ctx: ChatAppContext | Callable[[BaseHTTPRequestHandler], ChatAp
     # Bound expensive authenticated writes per server instance.
     writes: deque[float] = deque()
     writes_lock = threading.Lock()
+    # Bound memory independently of client-supplied headers. Entries expire in one minute.
+    failed_logins: OrderedDict[str, deque[float]] = OrderedDict()
 
     class ChatRequestHandler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
+
+        _timer = None
+
+        def _start_read_deadline(self):
+            if not isinstance(getattr(self, "server", None), WorkspaceHTTPServer):
+                return  # Hosted adapters manage their own socket lifecycle.
+            self._read_expired = False
+
+            def expire():
+                self._read_expired = True
+                try:
+                    self.connection.shutdown(socket.SHUT_RD)
+                except OSError:
+                    pass
+            self._timer = threading.Timer(self.server.read_deadline, expire)
+            self._timer.daemon = True
+            self._timer.start()
+
+        def _end_read_deadline(self):
+            if self._timer is not None:
+                self._timer.cancel()
+                self._timer.join()
+                self._timer = None
+
+        def handle_one_request(self):
+            self._start_read_deadline()
+            try:
+                super().handle_one_request()
+            finally:
+                self._end_read_deadline()
+
+        def parse_request(self):
+            try:
+                parsed = super().parse_request()
+            finally:
+                self._end_read_deadline()
+            if getattr(self, "_read_expired", False):
+                self.close_connection = True
+                return False
+            return parsed
 
         def _authorized(self) -> bool:
             password = os.environ.get("NEXUS_OWNER_PASSWORD", "")
@@ -98,14 +169,40 @@ def make_handler(ctx: ChatAppContext | Callable[[BaseHTTPRequestHandler], ChatAp
                 self.close_connection = True
                 self._send_json(503, {"error": "Configure the owner password before using Nexus."})
                 return False
+            supplied = self.headers.get("Authorization", "")
+            peer = self.client_address[0]
             expected = b"Basic " + base64.b64encode(("owner:" + password).encode())
-            if not hmac.compare_digest(self.headers.get("Authorization", "").encode(), expected):
+            with writes_lock:
+                now = time.monotonic()
+                attempts = failed_logins.get(peer)
+                if attempts is not None:
+                    while attempts and attempts[0] <= now - 60:
+                        attempts.popleft()
+                    if not attempts:
+                        del failed_logins[peer]
+                        attempts = None
+                throttled = attempts is not None and len(attempts) >= 30
+                authorized = not throttled and hmac.compare_digest(supplied.encode(), expected)
+                if supplied and not authorized and not throttled:
+                    if attempts is None and len(failed_logins) >= 1024:
+                        failed_logins.popitem(last=False)
+                    failed_logins.setdefault(peer, deque()).append(now)
+                    failed_logins.move_to_end(peer)
+            if not authorized:
                 self.close_connection = True
-                self.send_response(401)
-                self.send_header("WWW-Authenticate", 'Basic realm="Nexus owner", charset="UTF-8"')
+                if throttled:
+                    self.send_response(429)
+                    self.send_header("Retry-After", "60")
+                else:
+                    self.send_response(401)
+                    self.send_header("WWW-Authenticate", 'Basic realm="Nexus owner", charset="UTF-8"')
                 self.send_header("Cache-Control", "no-store")
                 self.send_header("Content-Length", "0")
                 self.end_headers()
+                return False
+            if self.headers.get("Transfer-Encoding") or len(self.headers.get_all("Content-Length", [])) > 1:
+                self.close_connection = True
+                self._send_json(400, {"error": "Unsupported request framing"})
                 return False
             if self.command != "GET":
                 origin = self.headers.get("Origin")
@@ -826,7 +923,15 @@ def make_handler(ctx: ChatAppContext | Callable[[BaseHTTPRequestHandler], ChatAp
                 limit_mb = max_bytes // (1024 * 1024)
                 self._send_json(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"error": f"Payload exceeds {limit_mb} MB limit"})
                 return None
-            raw = self.rfile.read(length)
+            self._start_read_deadline()
+            try:
+                raw = self.rfile.read(length)
+            finally:
+                self._end_read_deadline()
+            if len(raw) != length:
+                self.close_connection = True
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Incomplete request body"})
+                return None
             try:
                 decoded = json.loads(raw.decode("utf-8"))
             except (UnicodeDecodeError, json.JSONDecodeError):
@@ -958,7 +1063,7 @@ def create_server(
         allow_private_providers=allow_private_providers,
         knowledge_folder=folder,
     )
-    server = ThreadingHTTPServer((host, port), make_handler(ctx))
+    server = WorkspaceHTTPServer((host, port), make_handler(ctx))
     return server, ctx
 
 

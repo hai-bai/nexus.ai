@@ -46,7 +46,15 @@ Resume an existing server-side interaction by ID:
 python3 chat.py --resume <interaction_id>
 ```
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:1bbe83f19ae1066ef3bf9b92fdbd58a8ae7644b6881fd00e775e8fca9ec08816 -->
+
 Enable Google Search grounding and thinking summaries:
+
+The CLI sends prompts to Google. Search grounding also allows web lookups. Session files can contain custom instructions, settings, and the interaction ID. Store them in a private directory and exclude any custom session filename from Git.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 ```bash
 python3 chat.py --search --show-thoughts

@@ -1752,7 +1752,7 @@ def create_provider_backend(
 ) -> OllamaBackend | OpenAICompatBackend:
     """Build a backend adapter from a stored provider configuration."""
     if allow_private is None:
-        allow_private = not bool(os.environ.get("VERCEL"))
+        allow_private = not bool(os.environ.get("VERCEL") or os.environ.get("CLOUD_RUN"))
     ptype = str(provider.get("provider_type") or "custom-api").lower().strip()
     base_url = str(provider.get("base_url") or "").strip()
     api_key = str(provider.get("api_key") or "").strip()

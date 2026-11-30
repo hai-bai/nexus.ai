@@ -5,3 +5,4 @@
 __pycache__/
 .env
 .env.*
+.chat_session.json

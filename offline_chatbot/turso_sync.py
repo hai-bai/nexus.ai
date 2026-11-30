@@ -6,7 +6,8 @@ import json
 import os
 import uuid
 from typing import Any, Optional
-from urllib.request import Request, urlopen
+from http.client import HTTPSConnection
+from urllib.parse import urlsplit
 
 
 class TursoSyncError(RuntimeError):
@@ -20,7 +21,12 @@ class TursoSyncConflict(TursoSyncError):
 def _turso_http_url(raw_url: str) -> str:
     url = (raw_url or "").strip().rstrip("/")
     if url.startswith("libsql://"):
-        return "https://" + url[len("libsql://") :]
+        url = "https://" + url[len("libsql://") :]
+    parsed = urlsplit(url)
+    if (parsed.scheme != "https" or not parsed.hostname or parsed.username is not None
+            or parsed.password is not None or parsed.query or parsed.fragment
+            or any(c.isspace() or ord(c) < 32 or c == chr(92) for c in url)):
+        raise TursoSyncError("Configure a direct HTTPS or libsql Turso endpoint.")
     return url
 
 
@@ -35,10 +41,18 @@ def _turso_pipeline(statements: list[dict[str, Any]], *, timeout: float = 6.0) -
     if not base_url or not token:
         raise TursoSyncError("Turso environment variables are not configured.")
     body = json.dumps({"requests": [{"type": "execute", "stmt": s} for s in statements] + [{"type": "close"}]}).encode("utf-8")
-    req = Request(f"{base_url}/v2/pipeline", data=body,
-                  headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"}, method="POST")
-    with urlopen(req, timeout=timeout) as resp:
-        parsed = json.loads(resp.read().decode("utf-8"))
+    endpoint = urlsplit(base_url)
+    # HTTPSConnection verifies TLS and never follows redirects or consults proxy settings.
+    conn = HTTPSConnection(endpoint.hostname, endpoint.port, timeout=timeout)
+    try:
+        conn.request("POST", endpoint.path + "/v2/pipeline", body=body,
+                     headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"})
+        with conn.getresponse() as resp:
+            if resp.status != 200:
+                raise TursoSyncError(f"Turso returned HTTP {resp.status}; sync stopped.")
+            parsed = json.loads(resp.read().decode("utf-8"))
+    finally:
+        conn.close()
     results = parsed.get("results") or []
     if len(results) < len(statements) or any(r.get("type") != "ok" for r in results[:len(statements)]):
         raise TursoSyncError("Turso rejected a snapshot operation.")

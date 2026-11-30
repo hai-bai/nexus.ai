@@ -126,7 +126,15 @@ Turso sync now tracks an atomic snapshot version. A stale or unverified workspac
 
 <!-- /coderabbit-ai-generated:v1 -->
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:ceddfae55a386d33c76a6018e081bcc95f052d9cd379e9f17aa5cd9ce7b685b0 -->
+
 The Python and JavaScript snippet runners are disabled. HTML and SVG previews are scriptless. Remote custom providers require HTTPS and cannot redirect; loopback providers are for local use. Provider keys entered through the UI last only until the process restarts. For a persistent hosted provider, set its key in deployment secret settings.
+
+Use a direct `libsql://` or `https://` database endpoint for Turso. Nexus verifies TLS certificates and rejects redirects. The standalone HTTP server accepts up to 32 active connections and gives clients 30 seconds each to send headers and the request body. Model generation can continue after the request is received. After 30 incorrect credentials from one peer in a minute, login from that peer pauses until attempts expire. Behind a proxy, clients may share that limit; apply per-client limits at the HTTPS proxy as well.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 ## Upgrading an existing installation
 

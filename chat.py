@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import tempfile
 from typing import Any, Callable, Optional
 
 DEFAULT_MODEL = "gemini-4-hydrogen"
@@ -258,8 +259,15 @@ class StatefulChatSession:
             "system_instruction": self.config.system_instruction,
             "thinking_level": self.config.thinking_level,
         }
-        self.session_file.parent.mkdir(parents=True, exist_ok=True)
-        self.session_file.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+        self.session_file.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=self.session_file.parent)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                json.dump(payload, stream, indent=2)
+                stream.write("\n")
+            os.replace(tmp, self.session_file)
+        finally:
+            Path(tmp).unlink(missing_ok=True)
 
     def load_session(self) -> bool:
         """Load saved session state from `session_file` if it exists."""

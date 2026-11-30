@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+import tempfile
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
@@ -184,11 +186,9 @@ class StatefulChatTests(unittest.TestCase):
         self.assertIn("gateway_timeout", str(ctx.exception))
 
     def test_session_persistence_roundtrip(self) -> None:
-        session_path = Path("/tmp/test_gemini_chat_session.json")
-        if session_path.exists():
-            session_path.unlink()
-
-        try:
+        with tempfile.TemporaryDirectory() as tmp:
+            session_path = Path(tmp) / "session.json"
+            session_path.touch(mode=0o644)
             client = MagicMock()
             client.interactions.create.return_value = SimpleNamespace(
                 id="int_saved_1",
@@ -214,9 +214,8 @@ class StatefulChatTests(unittest.TestCase):
             self.assertEqual(resumed.config.model, "gemini-4-argon")
             self.assertEqual(resumed.config.system_instruction, "Sys")
             self.assertEqual(resumed.turn_count, 1)
-        finally:
-            if session_path.exists():
-                session_path.unlink()
+            if os.name == "posix":
+                self.assertEqual(session_path.stat().st_mode & 0o777, 0o600)
 
     def test_repl_commands(self) -> None:
         client = MagicMock()

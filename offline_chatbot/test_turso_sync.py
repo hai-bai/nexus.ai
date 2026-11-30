@@ -53,11 +53,15 @@ class HranaFixture:
         self.server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler)
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
-        self.env = patch.dict(os.environ, {'TURSO_DATABASE_URL': f'http://127.0.0.1:{self.server.server_port}',
+        self.env = patch.dict(os.environ, {'TURSO_DATABASE_URL': f'https://127.0.0.1:{self.server.server_port}',
                                           'TURSO_AUTH_TOKEN': 'synthetic-token'})
         self.env.start()
+        # Exercise the pipeline against the local SQL fixture without requiring a CA.
+        self.transport = patch('offline_chatbot.turso_sync.HTTPSConnection', http.client.HTTPConnection)
+        self.transport.start()
 
     def close(self):
+        self.transport.stop()
         self.env.stop()
         self.server.shutdown()
         self.server.server_close()
