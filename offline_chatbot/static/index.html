@@ -3809,6 +3809,48 @@
 <div class="toast" id="toast"></div>
 
 <script>
+// Desktop launch links carry a per-run token in the fragment, never in an HTTP request.
+let desktopToken = "";
+function captureDesktopToken() {
+  if (window.location.hostname !== "127.0.0.1") return false;
+  const params = new URLSearchParams(window.location.hash.slice(1));
+  const token = params.get("nexus_token");
+  if (!token || !/^[A-Za-z0-9_-]{43}$/.test(token)) return false;
+  sessionStorage.setItem("nexus_desktop_token", token);
+  history.replaceState(null, "", window.location.pathname + window.location.search);
+  desktopToken = token;
+  return true;
+}
+if (!captureDesktopToken() && window.location.hostname === "127.0.0.1") {
+  desktopToken = sessionStorage.getItem("nexus_desktop_token") || "";
+}
+// Opening a new launch link in an existing tab may only trigger hashchange.
+window.addEventListener("hashchange", () => {
+  if (captureDesktopToken()) window.location.reload();
+});
+
+function nexusFetch(url, options = {}) {
+  const target = new URL(url, window.location.href);
+  if (desktopToken && target.origin === window.location.origin && target.pathname.startsWith("/api/")) {
+    const headers = new Headers(options.headers || {});
+    headers.set("Authorization", `Basic ${btoa(`owner:${desktopToken}`)}`);
+    options = { ...options, headers };
+  }
+  return fetch(url, options);
+}
+
+async function downloadConversation(id, format) {
+  const response = await nexusFetch(`/api/conversations/${encodeURIComponent(id)}/export?format=${format}`);
+  if (!response.ok) throw new Error("Could not export conversation.");
+  const url = URL.createObjectURL(await response.blob());
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = `chat-${id.replace(/[^A-Za-z0-9_-]/g, "") || "chat"}.${format}`;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
 const state = {
   conversations: [],
   activeId: null,
@@ -4285,7 +4327,7 @@ function applyAppearance(settings) {
 }
 
 async function api(path, opts = {}) {
-  const res = await fetch(path, {
+  const res = await nexusFetch(path, {
     headers: { "Content-Type": "application/json", ...(opts.headers || {}) },
     ...opts,
   });
@@ -4682,10 +4724,10 @@ function openChatRowMenu(conv, anchorBtn, rowEl) {
       showToast(nextSaved ? "Saved conversation" : "Removed from Saved");
     }),
     makeRow(jsonIcon, "Export backup (.json)", async () => {
-      window.location.href = `/api/conversations/${conv.id}/export?format=json`;
+      await downloadConversation(conv.id, "json");
     }),
     makeRow(mdIcon, "Export Markdown (.md)", async () => {
-      window.location.href = `/api/conversations/${conv.id}/export?format=md`;
+      await downloadConversation(conv.id, "md");
     }),
     makeRow(pinIcon, conv.pinned ? "Unpin conversation" : "Pin conversation", async () => {
       await api(`/api/conversations/${conv.id}`, {
@@ -6776,7 +6818,7 @@ async function consumeStream(url, bodyObj) {
   };
 
   try {
-    const res = await fetch(url, {
+    const res = await nexusFetch(url, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(bodyObj),
@@ -7628,7 +7670,7 @@ async function runBenchmarks(modelRefs = null) {
   renderBenchmarksList();
 
   try {
-    const res = await fetch("/api/benchmarks/run", {
+    const res = await nexusFetch("/api/benchmarks/run", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(modelRefs ? { models: modelRefs } : {}),
@@ -7800,7 +7842,7 @@ async function pullAndPreferCatalogModel(rawId, explicitPullTag = "") {
   }
   statusEl.textContent = `Downloading ${pullTag} via local Ollama...`;
   try {
-    const res = await fetch("/api/ollama/pull", {
+    const res = await nexusFetch("/api/ollama/pull", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ model: pullTag }),
@@ -8139,9 +8181,9 @@ function bindSettingsEvents() {
     if (e.target === el("settingsModal")) closeSettingsModal();
   };
 
-  el("exportJsonBtn").onclick = () => {
+  el("exportJsonBtn").onclick = async () => {
     if (!state.activeId) return showToast("Open a chat first");
-    window.location.href = `/api/conversations/${state.activeId}/export?format=json`;
+    await downloadConversation(state.activeId, "json");
   };
 
   document.querySelectorAll(".settings-nav-item").forEach((nav) => {

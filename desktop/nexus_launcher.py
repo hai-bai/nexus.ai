@@ -38,19 +38,17 @@ def main(argv: list[str] | None = None) -> int:
     elif not folder.is_dir():
         parser.error("--knowledge-folder must be an existing directory")
 
-    # Each launch uses a new local password; never put it in a URL or file.
-    password = secrets.token_urlsafe(32)
-    os.environ["NEXUS_OWNER_PASSWORD"] = password
+    # A per-launch link lets the browser authorize local API calls without a prompt.
+    token = secrets.token_urlsafe(32)
+    os.environ["NEXUS_OWNER_PASSWORD"] = token
     os.environ.pop("VERCEL", None)
     os.environ.pop("CLOUD_RUN", None)
     server, ctx = create_server(host="127.0.0.1", port=args.port,
                                 db_path=str(data_dir / "workspace.db"),
-                                knowledge_folder=folder)
-    url = f"http://127.0.0.1:{server.server_port}/"
+                                knowledge_folder=folder, desktop_passwordless=True)
+    url = f"http://127.0.0.1:{server.server_port}/#nexus_token={token}"
     print("Nexus is running on this computer.", flush=True)
     print(f"Open: {url}", flush=True)
-    print("Username: owner", flush=True)
-    print(f"Password for this session: {password}", flush=True)
     print(f"Knowledge Folder: {folder}", flush=True)
     print("Keep this window open while using Nexus. Press Ctrl+C to stop.", flush=True)
     if not args.no_browser:

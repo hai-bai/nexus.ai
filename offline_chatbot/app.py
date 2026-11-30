@@ -163,7 +163,21 @@ def make_handler(ctx: ChatAppContext | Callable[[BaseHTTPRequestHandler], ChatAp
                 return False
             return parsed
 
+        def _desktop_mode(self) -> bool:
+            return bool(getattr(getattr(self, "server", None), "desktop_passwordless", False))
+
+        def _desktop_host_ok(self) -> bool:
+            if not self._desktop_mode():
+                return True
+            if self.headers.get("Host") != f"127.0.0.1:{self.server.server_port}":
+                self.close_connection = True
+                self._send_json(403, {"error": "Invalid local address."})
+                return False
+            return True
+
         def _authorized(self) -> bool:
+            if not self._desktop_host_ok():
+                return False
             password = os.environ.get("NEXUS_OWNER_PASSWORD", "")
             if len(password) < 32:
                 self.close_connection = True
@@ -195,7 +209,8 @@ def make_handler(ctx: ChatAppContext | Callable[[BaseHTTPRequestHandler], ChatAp
                     self.send_header("Retry-After", "60")
                 else:
                     self.send_response(401)
-                    self.send_header("WWW-Authenticate", 'Basic realm="Nexus owner", charset="UTF-8"')
+                    if not self._desktop_mode():
+                        self.send_header("WWW-Authenticate", 'Basic realm="Nexus owner", charset="UTF-8"')
                 self.send_header("Cache-Control", "no-store")
                 self.send_header("Content-Length", "0")
                 self.end_headers()
@@ -237,6 +252,12 @@ def make_handler(ctx: ChatAppContext | Callable[[BaseHTTPRequestHandler], ChatAp
             self.send_header("Content-Security-Policy", _CSP_HEADER)
 
         def do_GET(self) -> None:  # noqa: N802
+            if not self._desktop_host_ok():
+                return
+            if self._desktop_mode() and urlparse(self.path).path in ("/", "/index.html"):
+                # Only the static shell is public; workspace data still requires the launch token.
+                self._serve_static("index.html", "text/html; charset=utf-8")
+                return
             if not self._authorized():
                 return
             cur_ctx = self._ctx()
@@ -1032,8 +1053,12 @@ def create_server(
     allow_server_sandbox: Optional[bool] = None,
     allow_private_providers: Optional[bool] = None,
     knowledge_folder: Optional[Path] = None,
+    desktop_passwordless: bool = False,
 ) -> tuple[ThreadingHTTPServer, ChatAppContext]:
     """Build the local HTTP server and return `(server, context)`."""
+    if desktop_passwordless and (host != "127.0.0.1" or not strict_offline or knowledge_folder is None
+                                 or os.environ.get("VERCEL") or os.environ.get("CLOUD_RUN")):
+        raise ValueError("Automatic desktop access requires a local Knowledge Folder workspace.")
     store = OfflineStore(db_path)
     folder = None
     try:
@@ -1064,6 +1089,7 @@ def create_server(
         knowledge_folder=folder,
     )
     server = WorkspaceHTTPServer((host, port), make_handler(ctx))
+    server.desktop_passwordless = desktop_passwordless
     return server, ctx
 
 

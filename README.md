@@ -26,7 +26,13 @@ Get the Linux x86_64 AppImage or Windows x64 EXE from [Nexus v0.2.0](https://git
    ```
 
    On Windows, run `Nexus-windows-x64.exe`.
-4. Keep the terminal window open. Nexus opens in your browser and displays the local address, username `owner`, and a new password for that session in the terminal.
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:c798c28d4fd1f97a7bcc8cd723314ce51681a8dcaab357071822b7a798110559 -->
+
+4. Keep the terminal window open. In v0.2.0, sign in with username `owner` and the session password displayed in the terminal. The current development desktop launcher opens Nexus automatically using a temporary local launch link; keep that link private while Nexus is running.
+
+<!-- /coderabbit-ai-generated:v1 -->
 5. Add documents to the Knowledge Folder printed in the terminal. In **Customize Nexus**, click **Refresh Folder**, then enable **Use Database** in a chat to search them.
 
 The default folder is `~/.local/share/nexus/Knowledge` on Linux (or under `$XDG_DATA_HOME/nexus` when set) and `%LOCALAPPDATA%\Nexus\Knowledge` on Windows. Chats and the index are stored alongside it. You can start Nexus with `--knowledge-folder PATH` to use an existing folder; use the same folder on later launches. Back up the folder separately to preserve original files.

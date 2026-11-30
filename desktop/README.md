@@ -2,7 +2,13 @@
 
 # Desktop packaging
 
-Nexus starts a local web UI with a persistent Knowledge Folder. Install Ollama and download a model before chatting; install Poppler `pdftotext` for PDFs. The launcher displays a new local login password in its terminal window on every start. Keep that window open while using Nexus. Select **Use Database** in a chat and refresh the Knowledge Folder after adding or changing files.
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:9be8b02a1073a3be62574a2f2dff839d12a490fd8b046d9f90032dc58f59924c -->
+
+Nexus starts a local web UI with a persistent Knowledge Folder. Install Ollama and download a model before chatting; install Poppler `pdftotext` for PDFs. The desktop launcher opens Nexus without a login prompt. Its launch link contains a temporary access token: keep the link private, and keep the terminal window open. The token expires when Nexus stops. If you use `--no-browser`, open the printed link manually. Select **Use Database** in a chat and refresh the Knowledge Folder after adding or changing files.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 The launcher stores its database and default Knowledge Folder in the current user's app-data directory. An existing folder can be selected with `--knowledge-folder PATH`; use the same path on future launches. Run `--help` to see other options.
 
